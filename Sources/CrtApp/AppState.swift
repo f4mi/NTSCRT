@@ -1971,12 +1971,16 @@ final class AppState {
 
     // MARK: - init
 
-    init(context: MetalContext, presetsRoot: URL) throws {
+    let skipShaders: Bool
+    init(context: MetalContext, presetsRoot: URL, skipShaders: Bool = false) throws {
+        self.skipShaders = skipShaders
         self.context = context
         self.pipeline = Pipeline(context: context)
         self.presetsRoot = presetsRoot
-        setUpNtsc()
-        reloadChain()
+        if !skipShaders {
+            setUpNtsc()
+            reloadChain()
+        }
     }
 
     // MARK: - derived

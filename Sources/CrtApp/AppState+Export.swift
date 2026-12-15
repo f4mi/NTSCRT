@@ -72,7 +72,7 @@ extension AppState {
     /// the Metal queue meanwhile (`exportInProgress`).
     func exportMovie(to url: URL,
                      progress: @escaping @Sendable (Double) -> Void) async throws -> MovieExportResult {
-        guard chain != nil else { throw MovieExportError.notReady }
+        guard chain != nil || (skipShaders && !shaderEnabled) else { throw MovieExportError.notReady }
         let route = movieRoute
         let size = movieExportSize
         let (frames, fps) = movieExportFrames

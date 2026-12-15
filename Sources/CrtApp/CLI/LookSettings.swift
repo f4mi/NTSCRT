@@ -5,12 +5,14 @@ import CrtCore
 /// The app, started without a window, with a source loaded.
 @MainActor
 enum Session {
-    static func makeState() throws -> AppState {
+    static func makeState(skipShaders: Bool = false) throws -> AppState {
         do {
-            try LRShaderChain.loadLibrary(Paths.librashaderDylib().path)
-            if let ntsc = Paths.ntscrsDylib() { try? NTSCFilter.loadLibrary(ntsc.path) }
+            if !skipShaders {
+                try LRShaderChain.loadLibrary(Paths.librashaderDylib().path)
+                if let ntsc = Paths.ntscrsDylib() { try? NTSCFilter.loadLibrary(ntsc.path) }
+            }
             let context = try MetalContext()
-            return try AppState(context: context, presetsRoot: Paths.slangShadersRoot())
+            return try AppState(context: context, presetsRoot: Paths.slangShadersRoot(), skipShaders: skipShaders)
         } catch {
             throw CLIError(message: "NTSCRT couldn't start its renderer: \(error.localizedDescription)", code: 1)
         }
@@ -31,6 +33,7 @@ enum Session {
     }
 
     static func waitForChain(_ state: AppState) async throws {
+        if state.skipShaders { return }
         try await waitUntil("the CRT shader to compile", seconds: 60) {
             if let e = state.chainError { throw CLIError(message: "The CRT shader failed: \(e)", code: 1) }
             return state.chain != nil
@@ -42,7 +45,7 @@ enum Session {
         let deadline = Date().addingTimeInterval(seconds)
         while try !ready() {
             if Date() > deadline { throw CLIError(message: "Timed out waiting for \(what).", code: 1) }
-            try? await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(2))
         }
     }
 }

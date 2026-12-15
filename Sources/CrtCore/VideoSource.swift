@@ -12,6 +12,7 @@ import CoreVideo
 ///     wrapping `AVAssetReader` for max throughput on linear playback.
 public final class VideoSource {
 
+    package var vxPrefetch: VXPrefetch?
     public let url: URL
     public let asset: AVAsset
     public let videoTrack: AVAssetTrack

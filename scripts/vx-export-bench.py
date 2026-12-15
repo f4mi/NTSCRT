@@ -15,6 +15,8 @@ parser.add_argument("after", type=Path, help="new .app bundle")
 parser.add_argument("--body", choices=["vx1000", "vx2000"], default="vx1000")
 parser.add_argument("--depth", action="store_true")
 parser.add_argument("--runs", type=int, default=3)
+parser.add_argument("--compare-encoders", action="store_true",
+                    help="allow different video hashes and report SSIM, still check audio and timestamps")
 args = parser.parse_args()
 if args.runs < 1:
     parser.error("--runs must be positive")
@@ -48,6 +50,24 @@ with tempfile.TemporaryDirectory() as directory:
             print(f"{app.name}  wall {seconds:.3f}s  renderer {report['elapsed']}s", flush=True)
     old, new = map(statistics.median, timings)
     print(f"Median wall time {old:.3f}s -> {new:.3f}s ({old/new:.2f}x)")
-    if decoded_hashes(outputs[0]) != decoded_hashes(outputs[1]):
-        raise SystemExit("Decoded samples or timestamps differ. Inspect the comparison before using the speedup.")
-    print("Decoded video, audio and timestamps match on the last pair.")
+    print("Sizes in bytes", *(movie.stat().st_size for movie in outputs))
+    a, b = map(decoded_hashes, outputs)
+    if a == b:
+        print("Decoded video, audio and timestamps match on the last pair.")
+    elif not args.compare_encoders:
+        raise SystemExit("Decoded samples or timestamps differ. Use --compare-encoders to compare lossy codecs.")
+    else:
+        def timing_and_audio(data):
+            return [line.rsplit(b",", 1)[0] if line.startswith(b"0,") else line
+                    for line in data.splitlines() if not line.startswith(b"#")]
+
+        if timing_and_audio(a) != timing_and_audio(b):
+            raise SystemExit("Decoded frame timing, size or audio mismatch.")
+        print("Decoded frame counts, cadence and any audio match. Comparing video by frame index.")
+        # Compare corresponding frames even when muxers round PTS to different time bases.
+        result = subprocess.run([
+            "ffmpeg", "-nostats", "-nostdin", "-i", outputs[0], "-i", outputs[1],
+            "-lavfi", "[0:v]settb=1/1000,setpts=N,scale=out_color_matrix=bt709[a];[1:v]settb=1/1000,setpts=N,scale=out_color_matrix=bt709[b];[a][b]ssim",
+            "-an", "-f", "null", "-"
+        ], capture_output=True, text=True, check=True)
+        print(next(line for line in result.stderr.splitlines() if "SSIM Y:" in line))

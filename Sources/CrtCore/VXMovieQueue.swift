@@ -16,7 +16,7 @@ final class VXMovieQueue: @unchecked Sendable {
     private var stopped = false
     private var failure: Error?
 
-    init(reader: VideoSource.SequentialReader, digital: DigitalExport, source: VideoSource,
+    init(reader: VideoSource.SequentialReader?, fields: VXFields?, digital: DigitalExport, source: VideoSource,
          crop: SourceCrop?, spec: DownscaleSpec) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let renderer = DigitalVideoRenderer()
@@ -24,7 +24,7 @@ final class VXMovieQueue: @unchecked Sendable {
             let fps = Double(source.frameRate)
             let timing = DigitalTiming(sourceFPS: fps, settings: digital.settings)
             var n = 0
-            defer { stop() }
+            defer { fields?.decoder.stop(); stop() }
             while true {
                 condition.lock()
                 while !stopped && pictures.count >= 4 { condition.wait() }
@@ -33,6 +33,8 @@ final class VXMovieQueue: @unchecked Sendable {
                 if done { return }
                 do {
                     let picture: Picture? = try autoreleasepool {
+                        if let fields { return try fields.next() }
+                        guard let reader else { throw VideoSource.Error.readerSetup("Missing reader") }
                         guard let frame = reader.nextFrame() else {
                             if let error = reader.reader.error { throw error }
                             guard reader.reader.status == .completed else {

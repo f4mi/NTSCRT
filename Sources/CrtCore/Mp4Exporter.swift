@@ -199,7 +199,20 @@ public final class Mp4Exporter {
                 AVVideoAverageBitRateKey: bitrate,
             ]
         }
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        let pipelineVX = settings.loopCount <= 1 && chain == nil && glitchRenderer == nil
+            && ntscStage == nil && digital?.settings.independentVX == true
+            && settings.downscale?.width == 720 && settings.downscale?.method == .area
+            && context.device.hasUnifiedMemory
+        let x264 = pipelineVX && settings.codec == .h264 ? VX264(device: context.device,
+            width: settings.outputWidth, height: settings.outputHeight, fps: Double(source.frameRate),
+            bitrate: settings.averageBitrate ?? max(2_000_000, settings.outputWidth * settings.outputHeight * 4)) : nil
+        let videoInput = x264?.input ?? AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        if x264 != nil {
+            // Keep 1001/60000 cadence exact rather than rounding each PTS
+            // to AVAssetWriter's default 1/600 second grid.
+            let scale = source.videoTrack.naturalTimeScale
+            if scale > 0 { videoInput.mediaTimeScale = scale }
+        }
         videoInput.expectsMediaDataInRealTime = false
         let pbAttrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -207,10 +220,10 @@ public final class Mp4Exporter {
             kCVPixelBufferHeightKey as String: settings.outputHeight,
             kCVPixelBufferMetalCompatibilityKey as String: true,
         ]
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+        let adaptor = x264 == nil ? AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoInput,
             sourcePixelBufferAttributes: pbAttrs
-        )
+        ) : nil
         guard writer.canAdd(videoInput) else { throw Error.writerInit("cannot add video input") }
         writer.add(videoInput)
 
@@ -273,12 +286,12 @@ public final class Mp4Exporter {
         }
         writer.startSession(atSourceTime: .zero)
 
-        let pipelineVX = settings.loopCount <= 1 && chain == nil && glitchRenderer == nil
-            && ntscStage == nil && digital?.settings.independentVX == true
-            && settings.downscale?.width == 720 && settings.downscale?.method == .area
-            && context.device.hasUnifiedMemory
         let directCrop = pipelineVX && !source.needsPreferredTransform
-        let videoReader = try source.makeSequentialReader(crop: directCrop ? nil : settings.crop)
+        let fields = x264 == nil ? nil : digital.flatMap {
+            VXFields(source: source, digital: $0, context: context, crop: settings.crop)
+        }
+        defer { fields?.decoder.stop() }
+        let videoReader = fields == nil ? try source.makeSequentialReader(crop: directCrop ? nil : settings.crop) : nil
         let totalFrames = source.totalFrames
         let loops = max(1, settings.loopCount)
         let clipDuration = CMTime(seconds: source.durationSeconds, preferredTimescale: 600)
@@ -323,15 +336,16 @@ public final class Mp4Exporter {
             group.addTask {
                 try await Task.detached { () throws -> Void in
             if pipelineVX, let digital, let spec = settings.downscale {
-                let camera = VXMovieQueue(reader: videoReader, digital: digital, source: source,
+                let camera = VXMovieQueue(reader: videoReader, fields: fields, digital: digital, source: source,
                                           crop: settings.crop, spec: spec)
                 defer { camera.stop() }
                 try self.writeVX(camera, spec: spec, bypass: bypass, cache: sharedCache,
-                                 writer: writer, input: videoInput, adaptor: adaptor,
+                                 writer: writer, input: videoInput, adaptor: adaptor, x264: x264,
                                  total: totalFrames, progress: progress)
                 videoInput.markAsFinished()
                 return
             }
+            guard let adaptor, let videoReader else { throw Error.writerInit("Missing video adaptor") }
             var pass = 0
             var reader = videoReader
             var passFrame = 0
@@ -773,19 +787,20 @@ extension Mp4Exporter {
     /// The private intermediate textures stay ordered on one Metal queue.
     private func writeVX(_ camera: VXMovieQueue, spec: DownscaleSpec, bypass: ShaderBypass,
                          cache: CVMetalTextureCache, writer: AVAssetWriter,
-                         input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor,
+                         input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor?, x264: VX264?,
                          total: Int, progress: @escaping @Sendable (Double) -> Void) throws {
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
             width: 720, height: 480, mipmapped: false)
         desc.usage = .shaderRead
         desc.storageMode = .shared
         let uploads = (0..<2).compactMap { _ in context.device.makeTexture(descriptor: desc) }
-        guard uploads.count == 2, let pool = adaptor.pixelBufferPool,
+        guard uploads.count == 2,
               let raster = makeRenderTarget(device: context.device, width: 720, height: spec.height)
         else { throw Error.encodeFailed("VX texture allocation") }
         struct Pending {
-            let buffer: CVPixelBuffer
-            let texture: CVMetalTexture
+            let buffer: CVPixelBuffer?
+            let texture: CVMetalTexture?
+            let nv12: MTLBuffer?
             let command: MTLCommandBuffer
             var times: [CMTime]
         }
@@ -798,14 +813,19 @@ extension Mp4Exporter {
             guard p.command.status == .completed else {
                 throw Error.encodeFailed(p.command.error?.localizedDescription ?? "VX render failed")
             }
-            for time in p.times {
+            for (index, time) in p.times.enumerated() {
+                if let x264, let nv12 = p.nv12 {
+                    try x264.submit(nv12, at: time, held: index > 0, writer: writer)
+                    count += 1
+                    continue
+                }
                 while !input.isReadyForMoreMediaData {
                     guard writer.status == .writing else {
                         throw Error.encodeFailed(writer.error?.localizedDescription ?? "VX writer stopped")
                     }
                     Thread.sleep(forTimeInterval: 0.00025)
                 }
-                guard adaptor.append(p.buffer, withPresentationTime: time) else {
+                guard let adaptor, let buffer = p.buffer, adaptor.append(buffer, withPresentationTime: time) else {
                     throw Error.encodeFailed(writer.error?.localizedDescription ?? "VX append failed")
                 }
                 count += 1
@@ -830,6 +850,14 @@ extension Mp4Exporter {
             }
             context.downscaler.captureArea(into: cb, capture: upload, width: picture.width,
                                             height: picture.height, destination: raster)
+            if let x264 {
+                let nv12 = try x264.pack(cb, slot: slot, raster: raster, bypass: bypass)
+                cb.commit()
+                try drain()
+                pending = Pending(buffer: nil, texture: nil, nv12: nv12, command: cb, times: [picture.time])
+                continue
+            }
+            guard let pool = adaptor?.pixelBufferPool else { throw Error.encodeFailed("VX encoder pool") }
             var buffer: CVPixelBuffer?
             var texture: CVMetalTexture?
             let usage: MTLTextureUsage = [.shaderWrite, .renderTarget, .shaderRead]
@@ -845,8 +873,9 @@ extension Mp4Exporter {
             try bypass.encode(into: cb, inputTexture: raster, outputTexture: target, downscale: nil)
             cb.commit()
             try drain()
-            pending = Pending(buffer: buffer, texture: texture, command: cb, times: [picture.time])
+            pending = Pending(buffer: buffer, texture: texture, nv12: nil, command: cb, times: [picture.time])
         }
         try drain()
+        try x264?.submit(nil, at: .zero, held: false, writer: writer)
     }
 }

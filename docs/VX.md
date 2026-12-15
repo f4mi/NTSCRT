@@ -37,12 +37,24 @@ The M5 Max measured the following means across 132 timed frames from the same 14
 
 The one-pass camera-only movie path on unified memory reads an unrotated crop directly from the decoder. A producer renders up to four MiniDV pictures ahead while Metal scales the current picture into the writer’s pixel buffer. Each source presentation timestamp is preserved, including repeated exposures. For standard 60-to-30 woven fields the VX1000 prism pass samples just the rows used by each field. Slow shutters and temporal effects retain full field history.
 
-To time complete exports from two local app bundles, use Python 3 and FFmpeg. The command alternates the builds, includes process startup and writer finalization, and checks decoded audio, video and timestamps on the final pair. Allow disk space for two temporary output movies. The default test uses optical bloom, 720-wide VX1000 capture and 1920-long-edge H.264. Use `--body vx2000` for the other camera.
+For H.264, the local app wrapper builds an optional x264 bridge when the x264 headers and dynamic library are installed at `/opt/homebrew/opt/x264`. Set `X264_PREFIX` to use another installation. The library remains external. If the library is missing or incompatible, AVFoundation handles compression. Set `VX_ENCODER=apple` to force that path. The bridge uses x264’s ultrafast preset with a bitrate target and quality-dependent quantization limits. Metal performs enlargement and Rec. 709 NV12 conversion. The MP4 writer still handles audio.
+
+The accelerated route requires a single pass, 720-wide Smooth capture, a clean intra-only VX camera and no analog, CRT or feedback stages. For eligible 8-bit HEVC clips without frame reordering, the unzoomed VX1000 can also split independent IDR groups across CPU and hardware decode sessions. Other inputs use the sequential reader. Set `VX_DECODE=serial` to disable parallel decoding. `CRT_PERF_LOG=1` reports the active paths. Run `bash scripts/test-vx264.sh` after wrapping to test the optional backend with an audio track and exact source timestamps.
+
+To time complete exports from two local app bundles, use Python 3 and FFmpeg. The command alternates the builds, includes process startup and writer finalization, and checks decoded audio, video and timestamps on the final pair. Allow disk space for two temporary output movies. The default test uses optical bloom, 720-wide VX1000 capture and 1920-long-edge H.264. Use `--body vx2000` for the other camera. Use `--compare-encoders` for different lossy encoders to report structural similarity and compare decoded frame timing and audio. Omit it to require matching decoded frame hashes.
 
 ```sh
-python3 scripts/vx-export-bench.py clip.mov "/path/to/previous.app" "build/NTSCRT.app"
+python3 scripts/vx-export-bench.py clip.mov "/path/to/previous.app" "build/NTSCRT.app" --runs 7 --compare-encoders
 ```
 
+On an M5 Max, seven alternating full exports of a 288-frame 3840×2160 59.94 fps 8-bit HEVC test clip with independent IDR groups and no frame reordering gave a **6.08× median speedup** over a6e02d1. The VX1000 used optical bloom, Smooth capture, analog effects off and 1920×1440 H.264 output.
+
+| Build | Export times in seconds | Median |
+|---|---|---:|
+| a6e02d1 | 2.292, 2.310, 2.248, 2.305, 2.243, 2.410, 2.271 | 2.292 s |
+| Metal, parallel decode and x264 | 0.370, 0.380, 0.367, 0.386, 0.377, 0.419, 0.375 | 0.377 s |
+
+The new output preserved all 288 source timestamps. Decoded frame pairs matched by index scored 0.9894 SSIM against the previous export. The lossy encoders produce different pixels. Other clips, settings and encoder availability can change the speedup.
 
 On the M5 Max, ten-second playback tests used a 3840×2160 HEVC source at 59.94 fps with the VX2000 profile, REC overlay, 15% zoom position, analog stages off and the playback frame cache disabled. The rotated test uses the same clip with a 90° track transform. The sequential decoder now handles standard quarter turns and crops in display coordinates. Other transforms retain the image-generator playback path.
 

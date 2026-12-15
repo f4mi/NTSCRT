@@ -25,6 +25,7 @@ mkdir -p "$APP"
 rm -rf "$APP/Contents"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 
+bash scripts/build-vx264.sh "$APP/Contents/Frameworks/VX264.dylib"
 cp ".build/$CONFIG/crt-app" "$APP/Contents/MacOS/NTSCRT"
 cp Vendor/librashader/librashader.dylib "$APP/Contents/Frameworks/librashader.dylib"
 cp Assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"

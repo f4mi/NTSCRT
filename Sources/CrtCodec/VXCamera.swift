@@ -339,3 +339,26 @@ extension VXCamera {
     return (out, db, boost, false)
   }
 }
+
+/// A Metal sampler may supply the woven prism image directly for the
+/// unzoomed three-chip path. Keep exposure, readout, DV and OSD shared.
+package enum VXPrism {
+  package static func warmUp() { _ = VXMetal.shared }
+  package static func accepts(_ s: DigitalSettings) -> Bool {
+    s.independentVX && VXMetal.supportsDV(s) && s.sensor == .threeChips &&
+      s.fields == .woven && s["aliasing"] >= 0.5 && s["vx_zoom"] == 0 &&
+      s["vx_servo"] == 0 && s["vx_shutter"] == 0 && s["vx_memory"] == 0 &&
+      s["vx_transition"] < 2 && ![5, 6].contains(s.vxIndex("effect", 7)) &&
+      VXMetal.shared != nil
+  }
+
+  package static func render(_ raw: [UInt8], settings: DigitalSettings,
+                             index: Int, fps: Double) -> [UInt8]? {
+    let time = Double(index) / fps
+    let camera = VXCamera(settings, time: time)
+    var result = camera.sensor(raw, w: 720, h: 480, frame: index, encodeDV: true)
+    guard result.coded else { return nil }
+    camera.display(&result.pixels, 720, 480, time: time, db: result.db)
+    return result.pixels
+  }
+}

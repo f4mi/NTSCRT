@@ -215,10 +215,28 @@ enum RenderCommand {
     ]
 
     static func render(_ r: Request) async throws -> [String: Any] {
-        let state = try Session.makeState()
         let format = r.format ?? (r.output.map { ($0 as NSString).pathExtension.lowercased() } ?? "")
-        state.movieRenderOnly = formats[format]?.codec != nil
+        let movie = formats[format]?.codec != nil
+        func disabled(_ key: String) -> Bool {
+            if let raw = r.settings[key] as? String { return LookSettings.isOff(raw) }
+            guard let stage = r.settings[key] as? [String: Any] else { return false }
+            return stage.count == 1 && (stage["enabled"] as? Bool) == false
+        }
+        let simple = movie && r.saveLook == nil && r.settings["look"] == nil
+            && r.settings["keyframes"] == nil && disabled("crt") && disabled("ntsc")
+        var prefetch: VXPrefetch?
+        if simple, !r.dryRun, let path = r.source, formats[format]?.codec == .h264,
+           disabled("glitch"), disabled("vcr"), r.loops ?? 1 == 1,
+           let digital = r.settings["digital"] as? [String: Any],
+           (digital["format"] as? String)?.lowercased() == "vx1000" {
+            let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            prefetch = VXPrefetch(url: url)
+        }
+        defer { prefetch?.stop() }
+        let state = try Session.makeState(skipShaders: simple)
+        state.movieRenderOnly = movie
         if let source = r.source { try await Session.load(source, into: state) }
+        state.videoSource?.vxPrefetch = prefetch
         var looks = LookSettings()
         try await looks.apply(r.settings, to: state)
         for w in looks.warnings { CLI.log("warning: \(w)") }
