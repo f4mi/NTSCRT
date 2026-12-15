@@ -51,3 +51,29 @@ The revised model attenuates the random component near black as gain rises, reta
 [Beale's 43-lux comparison](https://bealecorner.org/dvx100/compare/index.html) provides two additional f/2 frames with the same illumination. Use [VX2k-open+0dB.jpg](https://bealecorner.org/dvx100/compare/VX2k-open+0dB.jpg) and [VX2k-open+18dB.jpg](https://bealecorner.org/dvx100/compare/VX2k-open+18dB.jpg), SHA-256 prefixes `55a7325b4f45e444` and `16a6861da089d4a0`. Run the script with `--extremes` to check three patches in each frame. At 0 dB the synthetic ramp uses every second input code up to 28 to reach the reference brightness.
 
 The initial +18 dB comparison exposed excess grain from the detail circuit. From +15 to +18 dB the VX2000 now progressively reduces sharpening of small differences while preserving the response to strong edges. This is a fitted model of the effect, not a claim about the internal electronics. With this adjustment, the three +18 dB reference patches had luma RMS 2.48, 2.35 and 2.83. The renders measured 2.49, 2.50 and 2.49. Across all six patches at 0 and +18 dB the mean absolute RMS error was 0.155 for Y, 0.581 for Cb and 0.421 for Cr. Color noise and vertical correlation remain less accurate than luma amplitude. These JPEGs were used in the adjustment and cannot serve as an independent test.
+
+## Frame-to-frame measurements
+
+The [creator's VX1000E demonstration](https://www.youtube.com/watch?v=C2RqT-Rp2KU) links to three original DV files. The measurements here use those source files, before YouTube encoding. Each is PAL 720×576 at 25 frames/s with 4:2:0 chroma. The comparison uses the native Y plane to avoid differences in chroma layout. The source clips lack gain metadata. A 0 dB NTSC VX1000 render is an assumption for comparing texture at similar brightness. It cannot establish the gain or shutter used for the originals.
+
+| Sample | Frames | SHA-256 prefix | Accepted patches |
+|---|---:|---|---:|
+| [Boat](https://drive.google.com/file/d/1SRVjErAxM7EE0g1mOm3s7JYNKequ0bAP/view) | 239 | 43937f47c63bc100 | 125 |
+| [Street](https://drive.google.com/file/d/1lC83ORtHvDdEWTqPCUXtxcw6qkScdA9f/view) | 153 | e962f0c73c89f588 | 6 |
+| [Building](https://drive.google.com/file/d/1YrRnXq-J5TRW1LzoOBpfm9kmKqrV2Qvv/view) | 110 | d57ede66edb2776c | 0 |
+
+Run `python3 scripts/vx-temporal.py boat.mov street.mov building.mov` with NumPy, Pillow, FFmpeg and FFprobe. The file arguments are local copies of the clips. The script also renders a 48-patch neutral chart through the DV25 export helper. Set VX_APP to the built executable to select a specific app. Use `--ramp example.dv` to reuse an existing test chart export.
+
+The script looks for 24×24 patches in nonoverlapping 24-frame windows, excluding the outer tiles. The temporal mean image must have spatial standard deviation below 0.85 codes and the sequence of frame means must have standard deviation below 0.5 codes. This excludes most detailed and moving patches, including every candidate from Building. Surface texture and subtle motion can still affect the estimate. The synthetic patches use 48×48 centers, away from chart edges. The render uses manual 0 dB gain and disables smear so the white row cannot leak into the darker rows.
+
+After removing each patch's mean per frame, the script computes the RMS of successive differences divided by √2. For correlations it also removes each site's time average. Lag 1 compares successive frames, horizontal compares adjacent pixels, and same field compares rows two lines apart. Each entry below is a median in a 20-code luma band. The baseline is commit `ff9c62b`. The useful midtone bands guided the VX1000 noise filter.
+
+| Y range | Boat temporal RMS | Previous render | Revised render | Boat horizontal correlation | Revised horizontal | Boat same field | Revised same field |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 110–129 | 1.545 | 1.090 | 1.318 | 0.358 | 0.338 | −0.110 | −0.129 |
+| 130–149 | 1.287 | 1.134 | 1.304 | 0.330 | 0.308 | −0.089 | −0.107 |
+| 150–169 | 1.301 | 1.074 | 1.266 | 0.282 | 0.343 | −0.106 | −0.057 |
+
+In the 130–149 band the frame lag correlation is −0.034 on Boat and −0.044 in the render. Estimates this close to zero are sensitive to subtracting a short window's mean. In the 70–89 band the clip measures 1.864 RMS and the render 1.208. At 210–229 the six Street samples measure 0.521, compared with 0.185 in two rendered patches, one almost clipped. The clip's mean Y is 215.4 and the rendered band centers around 220.7. Comparing those two patches literally would confound clipping and brightness with noise. The implementation now estimates highlight recovery from the clean signal so a small noise fluctuation cannot trigger the previous large jump in brightness.
+
+These clips support partial temporal calibration of VX1000-family luma. They cannot validate the VX2000 temporal model or NTSC low-light response at known gain. Those checks need native camera sequences with fixed lighting and documented settings. The synthetic slow-shutter test separately verifies that both the exposure and its sampled noise are held until the next sensor readout.

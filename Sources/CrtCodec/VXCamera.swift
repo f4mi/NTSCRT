@@ -149,6 +149,18 @@ struct VXCamera {
     transmission = pow(1.6 / aperture, 2) * filter * 60 / Double(shutter) * exp2(shift)
   }
 
+  /// One readout per completed integration. Rate conversion is rational:
+  /// a nominal quarter second at 30 fps alternates 8 and 7 source frames.
+  func integration(_ frame: Int, fps: Double) -> ClosedRange<Int> {
+    guard shutter < 60, fps > Double(shutter) else { return frame...frame }
+    let duration = fps / Double(shutter)
+    let period = Int(floor(Double(frame) / duration + 1e-9))
+    guard period > 0 else { return 0...0 }
+    let end = min(frame, Int(ceil(Double(period) * duration - 1e-9)))
+    let previous = Int(ceil(Double(period - 1) * duration - 1e-9))
+    return min(end, previous + 1)...end
+  }
+
   func dB(_ median: Float) -> Float {
     let manual = s.vxIndex("gain", 8)
     if manual > 0 { return max(old ? -3 : 0, Float(manual * 3 - 6)) }
@@ -169,7 +181,9 @@ extension VXCamera {
   /// Effective full well and read floor are tuning estimates, not factory measurements.
   /// Model shot variance in electrons, before gamma. Pixel response, column offsets
   /// and sparse defects stay put while read noise and line pedestal vary over time.
-  func sensor(_ raw: [UInt8], w: Int, h: Int, frame: Int) -> (pixels: [UInt8], db: Float) {
+  func sensor(_ raw: [UInt8], w: Int, h: Int, frame: Int) -> (
+    pixels: [UInt8], db: Float, boost: Float
+  ) {
     let median = DigitalVideoRenderer.medianLuma(raw, width: w, height: h)
     let db = dB(median)
     let gain = pow(Float(10), db / 20)
@@ -206,6 +220,13 @@ extension VXCamera {
           var fixed = SplitMix(seed: UInt64(y) &* 0xDAC4_EB31 ^ UInt64(full))
           var temporal = SplitMix(seed: UInt64(y) &* 0xAB81_3965 ^ UInt64(frame) &* 0x39AC_D9A5)
           let line = Float(temporal.unit() - 0.5) * read * 0.45
+          // Use the preceding line of this field, never the intervening
+          // line from the other field. Replay its deterministic innovation
+          // without sharing writable row buffers between threads.
+          var prior = SplitMix(
+            seed: UInt64(bitPattern: Int64(y - 2)) &* 0xAB81_3965 ^ UInt64(frame) &* 0x39AC_D9A5)
+          _ = prior.next()
+          var lag = SIMD3<Float>.zero
           // Residual chroma is correlated over several pixels. Generate
           // a coarse color-difference field and interpolate between sites.
           var colors = SplitMix(
@@ -240,7 +261,18 @@ extension VXCamera {
                 let stripe = Float(column.unit() - 0.5) * read * 0.38
                 let electrons = max(0, input * exposure * well)
                 let z = Float(temporal.unit() + temporal.unit() + temporal.unit() - 1.5) * 2
-                var noise = sqrt(electrons + read * read) * z
+                var innovation = z
+                if old {
+                  let up = Float(prior.unit() + prior.unit() + prior.unit() - 1.5) * 2
+                  // The VX1000E midtones show short horizontal correlation
+                  // and weaker inverse correlation two raster lines apart.
+                  let mix = min(1, max(0, (signal - 0.035) * 12)) * max(0, 1 - db / 12)
+                  let bright = min(1, max(0, (signal - 0.68) * 4))
+                  let shaped = z + lag[c] * (0.39 + 0.23 * bright) - up * (0.31 - 0.26 * bright)
+                  lag[c] = z
+                  innovation += mix * (shaped * (1.095 + 0.14 * bright) - z)
+                }
+                var noise = sqrt(electrons + read * read) * innovation
                 if electrons < 12 {
                   // Exact Poisson counts near black. At larger counts
                   // use the variance-matched approximation above.
@@ -283,6 +315,6 @@ extension VXCamera {
         }
       }
     }
-    return (out, db)
+    return (out, db, boost)
   }
 }

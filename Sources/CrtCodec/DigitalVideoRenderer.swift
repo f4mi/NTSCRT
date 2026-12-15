@@ -225,11 +225,10 @@ public final class DigitalVideoRenderer {
             if settings.vx {
                 let camera = VXCamera(settings,time:Double(f)/timing.sourceFPS)
                 if camera.shutter < 60 {
-                    let count = max(1,min(60,Int((timing.sourceFPS/Double(camera.shutter)).rounded())))
-                    let end = f/count*count
+                    let window = camera.integration(f, fps: timing.sourceFPS)
                     var sum = [Float](repeating:0,count:captureSize.width*captureSize.height*4)
                     var samples: Float = 0
-                    for k in max(0,end-count+1)...end {
+                    for k in window {
                         guard let p = sensedFrame(k) else { continue }
                         for i in sum.indices { sum[i] += Self.srgbToLinear[Int(p[i])] }
                         samples += 1
@@ -388,10 +387,15 @@ public final class DigitalVideoRenderer {
                          settings: DigitalSettings, key: StreamKey, history: DigitalHistory?) {
         if state == nil { state = CodecState(geometry: geometry) }
         let vx = settings.vx ? VXCamera(settings,time:Double(k)/timing.captureFPS) : nil
-        let sensor = vx?.sensor(source,w:geometry.width,h:geometry.height,frame:k)
+        let readout = vx.flatMap { camera -> Int? in
+            guard camera.shutter < 60 else { return nil }
+            return camera.integration(timing.frame(ofCapture:k), fps:timing.sourceFPS).upperBound
+        } ?? k
+        let sensor = vx?.sensor(source,w:geometry.width,h:geometry.height,frame:readout)
         var electronics = settings
         if vx != nil { electronics.values["sensor_noise"] = 0 }
-        let picture = Self.capture(sensor?.pixels ?? source, geometry: geometry, settings: electronics, index: k, vxGain: sensor?.db ?? 0)
+        let picture = Self.capture(sensor?.pixels ?? source, geometry: geometry, settings: electronics, index: k, vxGain: sensor?.db ?? 0,
+                                   scene: sensor == nil ? nil : source, boost: sensor?.boost ?? 1)
         var kind = timing.kind(ofCapture: k, datamosh: settings.effective("datamosh"))
         if kind != .intraOnly && state?.encoder == nil { kind = .key }
         let frame = DigitalCodec.FrameSettings(
@@ -850,7 +854,8 @@ public final class DigitalVideoRenderer {
     /// circuit's sharpening, the setup lift and saturation, and finally the
     /// color subsampled.
     static func capture(_ bgra: [UInt8], geometry g: CodecGeometry, settings: DigitalSettings,
-                        index: Int, vxGain: Float = 0) -> CodecPicture {
+                        index: Int, vxGain: Float = 0, scene: [UInt8]? = nil,
+                        boost: Float = 1) -> CodecPicture {
         let w = g.width, h = g.height
         var noise = Float(settings["sensor_noise"])
         let lowLight = Float(settings["low_light_noise"])
@@ -883,6 +888,12 @@ public final class DigitalVideoRenderer {
         let smear = Self.smear(bgra, width: w, height: h, strength: Float(settings["smear"]))
         // Gains act on light, so they need linear values (decoded sRGB).
         let linear = gainR != 1 || gainG != 1 || gainB != 1 || flare > 0 || smear != nil || curve.highlights > 0
+        // Estimate clipped scene light from the clean source, before the CCD
+        // readout. Otherwise the over-white reconstruction has a very steep
+        // derivative that amplifies a single code of noise into flashing pixels.
+        let reference = scene != nil && curve.highlights > 0 && settings["vx_effect"] < 0.5
+            && settings["vx_fade"] == 0 ? scene : nil
+        let sceneCodes = reference == nil ? [] : Self.srgbToLinear.map { min(255,Self.linearToSRGB($0 * boost)) }
         let decode = Self.srgbToLinear
         var yf = [Float](repeating: 0, count: w * h)
         var cbf = [Float](repeating: 0, count: w * h)
@@ -908,7 +919,15 @@ public final class DigitalVideoRenderer {
                                 var b = Float(s[i * 4]), gr = Float(s[i * 4 + 1]), r = Float(s[i * 4 + 2])
                                 if linear {
                                     let veil = flare + (smear?[x] ?? 0)
-                                    let over = curve.recovered(top: max(r, gr, b), low: min(r, gr, b))
+                                    let over: Float
+                                    if let reference {
+                                        let sourceB = sceneCodes[Int(reference[4*i])]
+                                        let sourceG = sceneCodes[Int(reference[4*i+1])]
+                                        let sourceR = sceneCodes[Int(reference[4*i+2])]
+                                        over = curve.recovered(top:max(sourceB,sourceG,sourceR),low:min(sourceB,sourceG,sourceR))
+                                    } else {
+                                        over = curve.recovered(top: max(r, gr, b), low: min(r, gr, b))
+                                    }
                                     r = Self.linearToSRGB(decode[Int(r)] * gainR * over + veil)
                                     gr = Self.linearToSRGB(decode[Int(gr)] * gainG * over + veil)
                                     b = Self.linearToSRGB(decode[Int(b)] * gainB * over + veil)

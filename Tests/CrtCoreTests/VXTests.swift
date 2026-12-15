@@ -213,3 +213,59 @@ extension VXTests {
     XCTAssertEqual(value(1, 18, 21), value(1, 15, 21))
   }
 }
+
+extension VXTests {
+  func testSlowShutterReadoutCadence() {
+    let camera = body(1, ["vx_shutter": 1])
+    XCTAssertEqual(camera.integration(0, fps: 30), 0...0)
+    XCTAssertEqual(camera.integration(7, fps: 30), 0...0)
+    XCTAssertEqual(camera.integration(8, fps: 30), 1...8)
+    XCTAssertEqual(camera.integration(14, fps: 30), 1...8)
+    XCTAssertEqual(camera.integration(15, fps: 30), 9...15)
+    XCTAssertEqual(camera.integration(30, fps: 60000 / 1001), 16...30)
+    // Check the actual decoded grain on a held 1/4-second exposure.
+    let renderer = DigitalVideoRenderer()
+    let w = 128
+    let h = 96
+    var shots = [[UInt8]]()
+    for i in 0...15 {
+      var p = [UInt8](repeating: 2, count: w * h * 4)
+      for j in stride(from: 3, to: p.count, by: 4) { p[j] = 255 }
+      p.withUnsafeMutableBytes {
+        renderer.process(
+          frame: i, pixels: $0.baseAddress!, width: w, height: h, rowBytes: w * 4,
+          captureSize: (w, h), sourceFPS: 30, settings: camera.s)
+      }
+      shots.append(p)
+    }
+    for i in 1...15 {
+      XCTAssertEqual(shots[i] != shots[i - 1], i == 8 || i == 15, "readout at frame \(i)")
+    }
+  }
+
+  func testHighlightNoiseDoesNotTriggerFalseRecovery() {
+    let w = 128
+    let h = 96
+    let camera = body(1, ["vx_gain": 2, "smear": 0, "vx_bloom": 0])
+    let g = CodecGeometry(width: w, height: h, chroma: .quarterWide, block: 8)
+    let raw = [UInt8](repeating: 242, count: w * h * 4)
+    var s = camera.s
+    s.values["sensor_noise"] = 0
+    func readout(_ n: Int) -> [Float] {
+      let signal = camera.sensor(raw, w: w, h: h, frame: n)
+      let result = DigitalVideoRenderer.capture(
+        signal.pixels, geometry: g, settings: s, index: n,
+        vxGain: signal.db, scene: raw, boost: signal.boost
+      )
+      return withExtendedLifetime(result) { Array(UnsafeBufferPointer(start: result.y.data, count: w*h)) }
+    }
+    let a = readout(0)
+    let b = readout(1)
+    let mean = a.reduce(0, +) / Float(a.count)
+    let rms = sqrt(
+      zip(a, b).reduce(Float.zero) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) } / Float(2 * a.count))
+    XCTAssertGreaterThan(mean, 210)
+    XCTAssertGreaterThan(rms, 0.1)
+    XCTAssertLessThan(rms, 2.5)
+  }
+}
