@@ -135,3 +135,81 @@ extension VXTests {
     }
   }
 }
+
+extension VXTests {
+  func testOneChangedPhotositeDoesNotReseedRow() {
+    let w = 128
+    let h = 16
+    let cam = body(2, ["vx_gain": 7, "vx_bloom": 0])
+    var input = [UInt8](repeating: 1, count: w * h * 4)
+    let dark = cam.sensor(input, w: w, h: h, frame: 12).pixels
+    input[0] = 150
+    let bright = cam.sensor(input, w: w, h: h, frame: 12).pixels
+    XCTAssertNotEqual(dark.first, bright.first)
+    XCTAssertTrue(dark.dropFirst(4).elementsEqual(bright.dropFirst(4)))
+  }
+
+  func testProfileNoiseAfterCodec() {
+    // Check the decoded signal, including quantization and color subsampling.
+    // These are regression ranges for a synthetic patch, not camera ground truth.
+    for (id, gain, input) in [(1, 8, 7), (2, 4, 4), (2, 7, 2)] {
+      var s = body(id, ["vx_gain": Double(gain)]).s
+      if gain == 4 { s.values["sharpening"] = 0 }
+      let w = 720
+      let h = 480
+      let renderer = DigitalVideoRenderer()
+      var last: [Double] = []
+      for frame in 0..<3 {
+        var p = [UInt8](repeating: UInt8(input), count: w * h * 4)
+        for offset in stride(from: 3, to: p.count, by: 4) { p[offset] = 255 }
+        p.withUnsafeMutableBytes {
+          renderer.process(
+            frame: frame, pixels: $0.baseAddress!, width: w, height: h, rowBytes: w * 4,
+            captureSize: (w, h), sourceFPS: 30, settings: s)
+        }
+        var y = [Double]()
+        for i in stride(from: 0, to: p.count, by: 4) {
+          y.append(0.114 * Double(p[i]) + 0.587 * Double(p[i + 1]) + 0.299 * Double(p[i + 2]))
+        }
+        if !last.isEmpty {
+          let sigma = sqrt(
+            zip(y, last).reduce(0.0) { $0 + pow($1.0 - $1.1, 2) } / (2 * Double(y.count)))
+          let expected = id == 1 ? 2.91 : (gain == 4 ? 0.87 : 2.98)
+          XCTAssertEqual(sigma, expected, accuracy: 0.12)
+          print("VX decoded temporal RMS", id, gain, input, sigma)
+        }
+        last = y
+      }
+    }
+  }
+}
+
+extension VXTests {
+  func testHighGainDetailCoring() {
+    let w = 128
+    let h = 96
+    let geometry = CodecGeometry(width: w, height: h, chroma: .quarterWide, block: 8)
+    var p = [UInt8](repeating: 32, count: w * h * 4)
+    for y in 0..<h {
+      for x in 0..<w {
+        let v: UInt8 = x == 64 ? 220 : ((x + y) % 2 == 0 ? 30 : 34)
+        for c in 0..<3 { p[4 * (w * y + x) + c] = v }
+      }
+    }
+    func value(_ model: Int, _ gain: Float, _ x: Int) -> Float {
+      let settings = body(
+        model,
+        [
+          "sensor_noise": 0, "noise_reduction": 0, "ccd_response": 0,
+          "white_balance": 0, "tint": 0, "smear": 0,
+        ]
+      ).s
+      return DigitalVideoRenderer.capture(
+        p, geometry: geometry, settings: settings, index: 0, vxGain: gain
+      ).y.data[24 * w + x]
+    }
+    XCTAssertLessThan(value(2, 18, 21), value(2, 15, 21))
+    XCTAssertEqual(value(2, 18, 64), value(2, 15, 64))
+    XCTAssertEqual(value(1, 18, 21), value(1, 15, 21))
+  }
+}

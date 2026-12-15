@@ -391,7 +391,7 @@ public final class DigitalVideoRenderer {
         let sensor = vx?.sensor(source,w:geometry.width,h:geometry.height,frame:k)
         var electronics = settings
         if vx != nil { electronics.values["sensor_noise"] = 0 }
-        let picture = Self.capture(sensor?.pixels ?? source, geometry: geometry, settings: electronics, index: k)
+        let picture = Self.capture(sensor?.pixels ?? source, geometry: geometry, settings: electronics, index: k, vxGain: sensor?.db ?? 0)
         var kind = timing.kind(ofCapture: k, datamosh: settings.effective("datamosh"))
         if kind != .intraOnly && state?.encoder == nil { kind = .key }
         let frame = DigitalCodec.FrameSettings(
@@ -850,7 +850,7 @@ public final class DigitalVideoRenderer {
     /// circuit's sharpening, the setup lift and saturation, and finally the
     /// color subsampled.
     static func capture(_ bgra: [UInt8], geometry g: CodecGeometry, settings: DigitalSettings,
-                        index: Int) -> CodecPicture {
+                        index: Int, vxGain: Float = 0) -> CodecPicture {
         let w = g.width, h = g.height
         var noise = Float(settings["sensor_noise"])
         let lowLight = Float(settings["low_light_noise"])
@@ -961,7 +961,15 @@ public final class DigitalVideoRenderer {
                 let wider = boxBlur(yf, width: w, height: h, radius: r + 1, mix: 1)
                 for i in 0..<soft.count { soft[i] += (wider[i] - soft[i]) * f }
             }
-            for i in 0..<yf.count { yf[i] = (yf[i] + 2.2 * sharpening * (yf[i] - soft[i])).clamped(0, 255) }
+            // Empirical VX2000 coring at the top of the gain range. Leave
+            // strong edges intact and keep the detail circuit from boosting
+            // low-amplitude read noise as much as at normal gain.
+            let coring: Float = settings["vx_body"] > 1.5 ? min(1,max(0,(vxGain-15)/3)) : 0
+            for i in 0..<yf.count {
+                let detail = yf[i] - soft[i]
+                let gate = 1 - coring * 0.95 * min(1,max(0,(22-abs(detail))/10))
+                yf[i] = (yf[i] + 2.2 * sharpening * gate * detail).clamped(0, 255)
+            }
         }
         let black = curve.black, lumaScale = curve.lumaScale
         let saturation = Float(settings["saturation"]) * curve.chromaScale

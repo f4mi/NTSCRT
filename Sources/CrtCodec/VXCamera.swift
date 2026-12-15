@@ -99,7 +99,7 @@ extension DigitalFormat {
         "smear": old ? 0.42 : 0.26, "ccd_response": old ? 0.86 : 0.72,
         "white_balance": old ? 0.29 : 0.08, "tint": old ? 0.12 : 0.04,
         "saturation": old ? 1.13 : 1.04, "sharpening": old ? 0.58 : 0.42,
-        "chroma": 3, "chroma_upsampling": 1, "quality": 0.894, "keyframe_interval": 0,
+        "chroma": 3, "chroma_upsampling": 1, "quality": old ? 0.95 : 0.98, "keyframe_interval": 0,
         "fixed_bitrate": 0.3, "deblocking": 0, "data_loss": 0, "datamosh": 0,
       ],
       blurb: old
@@ -181,7 +181,16 @@ extension VXCamera {
     let full: Float = old ? 17500 : 29000
     let read: Float = old ? 8.5 : 6.4
     let amount = Float(s["sensor_noise"]) * 2
-    let amp = amount * (1 + (gain - 1) * Float(s["low_light_noise"]))
+    // Effective gain after the camera's noise suppression. The original
+    // full-gain model exaggerated the VX1000 shadow floor after detail boost.
+    // Fit against decoded patch statistics, not an assumed lux-to-code mapping.
+    let lowLight = Float(s["low_light_noise"])
+    let effectiveGain = old ? pow(gain, 0.68) : gain * (1.05 - max(0, db - 6) * 0.012)
+    let amp = amount * (1 + (effectiveGain - 1) * lowLight)
+    let chromaFloor = amount * (old ? 1.98 : 0.73) * (0.55 + 0.45 * lowLight * max(0, db / 18))
+    // Limit shadow grain near the pedestal, where high gain otherwise
+    // pushes sparse counts through both steep gamma and edge enhancement.
+    let shadowLimit = min(1, max(0, (db - 6) / 12)) * lowLight
     let wb = [Float(0), 0.24, -0.1][s.vxIndex("wb", 2)]
     let fade = s.vxIndex("transition", 4) == 0 ? Float(1 - s["vx_fade"]) : 1
     let mono: Float = s.vxIndex("transition", 4) == 1 ? Float(s["vx_fade"]) : 0
@@ -197,7 +206,24 @@ extension VXCamera {
           var fixed = SplitMix(seed: UInt64(y) &* 0xDAC4_EB31 ^ UInt64(full))
           var temporal = SplitMix(seed: UInt64(y) &* 0xAB81_3965 ^ UInt64(frame) &* 0x39AC_D9A5)
           let line = Float(temporal.unit() - 0.5) * read * 0.45
+          // Residual chroma is correlated over several pixels. Generate
+          // a coarse color-difference field and interpolate between sites.
+          var colors = SplitMix(
+            seed: UInt64(y / 3) &* 0xBC74_104B ^ UInt64(frame) &* 0x7239_4585 ^ 0xA192)
+          func residual() -> SIMD3<Float> {
+            let cb =
+              Float(colors.unit() + colors.unit() - 1) * 2.449 * chromaFloor * (old ? 1 : 0.64)
+            let cr =
+              Float(colors.unit() + colors.unit() - 1) * 2.449 * chromaFloor * (old ? 0.94 : 1.4)
+            return SIMD3(1.772 * cb, -0.344136 * cb - 0.714136 * cr, 1.402 * cr)
+          }
+          var left = residual()
+          var right = residual()
           for x in 0..<w {
+            if x != 0 && x % 6 == 0 {
+              left = right
+              right = residual()
+            }
             let i = y * w + x
             var column = SplitMix(seed: UInt64(x) &* 0xEF13_A521)
             var rgb = SIMD3<Float>()
@@ -219,20 +245,29 @@ extension VXCamera {
                   // Exact Poisson counts near black. At larger counts
                   // use the variance-matched approximation above.
                   let limit = exp(-Double(electrons))
-                  var p = temporal.unit()
+                  // Isolate the variable number of draws from the remaining
+                  // photosites. Changing a single shadow must not reseed a row.
+                  var poisson = SplitMix(
+                    seed: UInt64(i * 3 + c) &* 0x6B40_A483 ^ UInt64(frame) &* 0xAF96_16BB)
+                  var p = poisson.unit()
                   var count: Float = 0
                   while p > limit {
                     count += 1
-                    p *= temporal.unit()
+                    p *= poisson.unit()
                   }
                   noise = count - electrons + read * z
                 }
-                let delta = noise + bias + hot + line + stripe + electrons * prnu
-                signal += delta * amp / well
+                let toe = max(0, 1 - signal * (old ? 48 : 100))
+                let delta =
+                  noise * (1 - (old ? 0.49 : 0.50) * shadowLimit * toe)
+                  + bias + line + stripe + electrons * prnu
+                signal += (delta * amp + hot * amount * gain) / well
               }
               rgb[c] = DigitalVideoRenderer.linearToSRGB(max(0, signal * white))
             }
             let l = 0.114 * rgb.x + 0.587 * rgb.y + 0.299 * rgb.z
+            let shade = max(0, 1 - l / 160) * min(1, 0.4 + l / 12)
+            rgb += (left + (right - left) * (Float(x % 6) / 6)) * shade
             switch effect {
             case 1, 7: rgb = SIMD3(l * 0.73, l * 0.96, l * 1.12)
             case 2: rgb = SIMD3(repeating: l)
