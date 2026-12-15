@@ -519,3 +519,27 @@ extension VXTests {
     XCTAssertFalse(DigitalHistory(id: 43) { _ in s }.lossFree)
   }
 }
+
+extension VXTests {
+  func testSequentialExportFieldsMatchFullCapture() {
+    let reference = DigitalVideoRenderer()
+    let sequential = DigitalVideoRenderer()
+    let settings = body(1).s
+    let noSeek: DigitalFrameVisitor = { _, _ in
+      XCTFail("Unexpected field seek")
+      return false
+    }
+    for n in 0..<10 {
+      let bytes = (0..<(144 * 96 * 4)).map { UInt8(truncatingIfNeeded: $0 + n * 37) }
+      bytes.withUnsafeBytes { raw in
+        for r in [reference, sequential] {
+          r.processSource(frame: n, source: raw.baseAddress!, width: 144, height: 96,
+            sourceStride: 144 * 4, destination: nil, rowBytes: 144 * 4,
+            captureSize: (96, 64), sourceFPS: Double(Float(60000.0 / 1001.0)),
+            settings: settings, history: nil, earlier: noSeek, sequentialExport: r === sequential)
+        }
+      }
+      XCTAssertTrue(reference.shown == sequential.shown, "Field mismatch on frame \(n)")
+    }
+  }
+}

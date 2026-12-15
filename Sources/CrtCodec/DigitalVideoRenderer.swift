@@ -176,7 +176,8 @@ public final class DigitalVideoRenderer {
                                sourceStride: Int, destination: UnsafeMutableRawPointer?, rowBytes: Int,
                                captureSize: (width:Int,height:Int), sourceFPS: Double,
                                settings: DigitalSettings, history: DigitalHistory?,
-                               earlier: DigitalFrameVisitor?, deferRerunAbove: Int? = nil) {
+                               earlier: DigitalFrameVisitor?, deferRerunAbove: Int? = nil,
+                               sequentialExport: Bool = false) {
         deferredPixels = nil
         let captureSize = settings.vx && captureSize.width == 720 ? (width:720,height:480) : captureSize
         let structure = settings
@@ -213,6 +214,15 @@ public final class DigitalVideoRenderer {
                                     camera: structure.vx ? structure : nil, timeline: structure.vx ? key : nil)
         if sensingKey != sensedFor || earlier == nil { sensed.removeAll() }
         sensedFor = sensingKey
+        // A woven capture takes only the even rows from its current
+        // exposure and only the odd rows from the preceding exposure.
+        // Frame zero supplies both. Keep full history for all other modes.
+        let singleParity = sequentialExport && history == nil && structure.independentVX
+            && structure.fields == .woven && structure["vx_shutter"] == 0
+            && structure["vx_memory"] == 0 && structure["vx_transition"] == 0
+            && abs(timing.sourceFPS - 2 * timing.captureFPS) < 0.00001
+            && n > 0 && timing.frame(ofCapture: c) == n - n % 2
+            && timing.frame(ofCapture: c + 1) == n - n % 2 + 2
         func sample(_ ptr: UnsafeMutableRawPointer, _ w: Int, _ h: Int, _ rb: Int, _ f: Int) -> [UInt8] {
             let optics = settingsFor(capture: timing.capture(ofFrame:f))
             let lens = optics.vx ? VXCamera(optics, time: Double(f)/timing.sourceFPS) : nil
@@ -233,7 +243,8 @@ public final class DigitalVideoRenderer {
                                to:captureSize,optics:optics)
                 }
             }
-            return Self.sense(ptr,width:w,height:h,rowBytes:rb,to:captureSize,optics:optics)
+            return Self.sense(ptr,width:w,height:h,rowBytes:rb,to:captureSize,optics:optics,
+                              parity: singleParity && f == n ? n % 2 : nil)
         }
         // A sequential camera read can reuse the previous field, including
         // its zoom at that instant. Invalidate on seeks, edits and loop wraps.
@@ -541,7 +552,7 @@ public final class DigitalVideoRenderer {
     /// the same place (there is no prism to offset them) and then sees only
     /// one of them at each pixel.
     static func sense(_ base: UnsafeMutableRawPointer, width: Int, height: Int, rowBytes: Int,
-                      to size: (width: Int, height: Int), optics: DigitalSettings) -> [UInt8] {
+                      to size: (width: Int, height: Int), optics: DigitalSettings, parity: Int? = nil) -> [UInt8] {
         let cw = size.width, ch = size.height
         let oneChip = optics["sensor"] >= 0.5
         var out = [UInt8](repeating: 0, count: cw * ch * 4)
@@ -581,7 +592,8 @@ public final class DigitalVideoRenderer {
             taps.withUnsafeBufferPointer { columns in
                 out.withUnsafeMutableBufferPointer { pixels in
                     let target = pixels.baseAddress!
-                    DispatchQueue.concurrentPerform(iterations: ch) { y in
+                    DispatchQueue.concurrentPerform(iterations: parity == nil ? ch : ch / 2) { line in
+                        let y = parity.map { line * 2 + $0 } ?? line
                         let sy = min(height - 1, Int((Double(y) + 0.5) * ky))
                         let a = src + max(0, sy - 1) * rowBytes
                         let b = src + sy * rowBytes

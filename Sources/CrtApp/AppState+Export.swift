@@ -72,7 +72,7 @@ extension AppState {
     /// the Metal queue meanwhile (`exportInProgress`).
     func exportMovie(to url: URL,
                      progress: @escaping @Sendable (Double) -> Void) async throws -> MovieExportResult {
-        guard let source = sourceTexture, chain != nil else { throw MovieExportError.notReady }
+        guard chain != nil else { throw MovieExportError.notReady }
         let route = movieRoute
         let size = movieExportSize
         let (frames, fps) = movieExportFrames
@@ -100,6 +100,7 @@ extension AppState {
                                                ntscSettingsJSON: ntscJSON,
                                                frameParams: exportFrameParams, progress: progress)
             } else {
+                guard let source = sourceTexture else { throw MovieExportError.notReady }
                 try await exporter.exportStill(source: source, totalFrames: frames,
                                                paramValues: params, settings: settings,
                                                ntscSettingsJSON: ntscJSON,
@@ -116,6 +117,7 @@ extension AppState {
                 ntscSettingsJSON: ntscJSON, frameParams: exportFrameParams, progress: progress)
 
         case .still:
+            guard let source = sourceTexture else { throw MovieExportError.notReady }
             let settings = mp4ExportSettings(route: .still, outputURL: url, size: size,
                                              bitrate: exportBitrate(for: size),
                                              codec: exportFormat.codec ?? .h264)

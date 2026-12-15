@@ -216,6 +216,8 @@ enum RenderCommand {
 
     static func render(_ r: Request) async throws -> [String: Any] {
         let state = try Session.makeState()
+        let format = r.format ?? (r.output.map { ($0 as NSString).pathExtension.lowercased() } ?? "")
+        state.movieRenderOnly = formats[format]?.codec != nil
         if let source = r.source { try await Session.load(source, into: state) }
         var looks = LookSettings()
         try await looks.apply(r.settings, to: state)

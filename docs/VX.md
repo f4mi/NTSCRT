@@ -35,6 +35,15 @@ The M5 Max measured the following means across 132 timed frames from the same 14
 
 ### Playback and export
 
+The one-pass camera-only movie path on unified memory reads an unrotated crop directly from the decoder. A producer renders up to four MiniDV pictures ahead while Metal scales the current picture into the writer’s pixel buffer. Each source presentation timestamp is preserved, including repeated exposures. For standard 60-to-30 woven fields the VX1000 prism pass samples just the rows used by each field. Slow shutters and temporal effects retain full field history.
+
+To time complete exports from two local app bundles, use Python 3 and FFmpeg. The command alternates the builds, includes process startup and writer finalization, and checks decoded audio, video and timestamps on the final pair. Allow disk space for two temporary output movies. The default test uses optical bloom, 720-wide VX1000 capture and 1920-long-edge H.264. Use `--body vx2000` for the other camera.
+
+```sh
+python3 scripts/vx-export-bench.py clip.mov "/path/to/previous.app" "build/NTSCRT.app"
+```
+
+
 On the M5 Max, ten-second playback tests used a 3840×2160 HEVC source at 59.94 fps with the VX2000 profile, REC overlay, 15% zoom position, analog stages off and the playback frame cache disabled. The rotated test uses the same clip with a 90° track transform. The sequential decoder now handles standard quarter turns and crops in display coordinates. Other transforms retain the image-generator playback path.
 
 | Source | Bloom | Previous fps | Updated fps |

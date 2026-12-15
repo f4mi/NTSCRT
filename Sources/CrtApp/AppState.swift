@@ -28,6 +28,9 @@ final class AppState {
 
     // MARK: - source
 
+    /// A headless movie render consumes sequential frames directly. Avoid
+    /// launching a second decoder for a preview nobody will display.
+    @ObservationIgnored var movieRenderOnly = false
     var sourceURL: URL? {
         didSet {
             if sourceURL != oldValue {
@@ -469,7 +472,7 @@ final class AppState {
     /// per slider tick, and every one of them invalidates the cache.
     private func schedulePrerender() {
         prerenderDebounce?.cancel()
-        guard !Self.frameCacheOff, videoSource != nil else { return }
+        guard !movieRenderOnly, !Self.frameCacheOff, videoSource != nil else { return }
         prerenderDebounce = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
@@ -664,6 +667,10 @@ final class AppState {
     @ObservationIgnored private var cropReloadAgain = false
 
     private func reloadForCrop() {
+        if movieRenderOnly, let size = croppedSize {
+            sourceShape = SourceShape(width: size.width, height: size.height)
+            return
+        }
         if cropReloadRunning { cropReloadAgain = true; return }
         cropReloadRunning = true
         Task { @MainActor in
@@ -2036,6 +2043,10 @@ final class AppState {
             do {
                 let vs = try await VideoSource(url: url, device: context.device)
                 sourceKind = .video(vs)
+                if movieRenderOnly, let size = croppedSize {
+                    sourceShape = SourceShape(width: size.width, height: size.height)
+                    return
+                }
                 let tex = try await vs.frame(atIndex: 0, crop: activeCrop)
                 sourceTexture = tex
                 let audio = await VideoAudio.make(for: vs.asset)
@@ -2059,6 +2070,7 @@ final class AppState {
 
     @MainActor
     private func reloadVideoFrame(keepIfCropMoved: Bool = false) async {
+        guard !movieRenderOnly else { return }
         guard let vs = videoSource else { return }
         let index = currentFrameIndex, crop = activeCrop
         do {

@@ -154,6 +154,11 @@ public final class Mp4Exporter {
                        frameParams: FrameParams? = nil,
                        progress: @escaping @Sendable (Double) -> Void) async throws {
 
+        // Keep asynchronous video export scheduled when the window is
+        // occluded. Release the activity on both failure and completion.
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep], reason: "Movie export")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         var ntscStage: NtscStage? = nil
         if let json = ntscSettingsJSON {
             guard let stage = NtscStage() else {
@@ -268,7 +273,12 @@ public final class Mp4Exporter {
         }
         writer.startSession(atSourceTime: .zero)
 
-        let videoReader = try source.makeSequentialReader(crop: settings.crop)
+        let pipelineVX = settings.loopCount <= 1 && chain == nil && glitchRenderer == nil
+            && ntscStage == nil && digital?.settings.independentVX == true
+            && settings.downscale?.width == 720 && settings.downscale?.method == .area
+            && context.device.hasUnifiedMemory
+        let directCrop = pipelineVX && !source.needsPreferredTransform
+        let videoReader = try source.makeSequentialReader(crop: directCrop ? nil : settings.crop)
         let totalFrames = source.totalFrames
         let loops = max(1, settings.loopCount)
         let clipDuration = CMTime(seconds: source.durationSeconds, preferredTimescale: 600)
@@ -312,6 +322,16 @@ public final class Mp4Exporter {
             // -- video task --
             group.addTask {
                 try await Task.detached { () throws -> Void in
+            if pipelineVX, let digital, let spec = settings.downscale {
+                let camera = VXMovieQueue(reader: videoReader, digital: digital, source: source,
+                                          crop: settings.crop, spec: spec)
+                defer { camera.stop() }
+                try self.writeVX(camera, spec: spec, bypass: bypass, cache: sharedCache,
+                                 writer: writer, input: videoInput, adaptor: adaptor,
+                                 total: totalFrames, progress: progress)
+                videoInput.markAsFinished()
+                return
+            }
             var pass = 0
             var reader = videoReader
             var passFrame = 0
@@ -745,4 +765,88 @@ public final class Mp4Exporter {
 func zip<A, B>(_ a: A?, _ b: B?) -> (A, B)? {
     guard let a, let b else { return nil }
     return (a, b)
+}
+
+extension Mp4Exporter {
+    /// Write straight into the encoder's IOSurfaces. The two upload textures
+    /// are CPU-written, so wait before cycling back to one that's in flight.
+    /// The private intermediate textures stay ordered on one Metal queue.
+    private func writeVX(_ camera: VXMovieQueue, spec: DownscaleSpec, bypass: ShaderBypass,
+                         cache: CVMetalTextureCache, writer: AVAssetWriter,
+                         input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor,
+                         total: Int, progress: @escaping @Sendable (Double) -> Void) throws {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+            width: 720, height: 480, mipmapped: false)
+        desc.usage = .shaderRead
+        desc.storageMode = .shared
+        let uploads = (0..<2).compactMap { _ in context.device.makeTexture(descriptor: desc) }
+        guard uploads.count == 2, let pool = adaptor.pixelBufferPool,
+              let raster = makeRenderTarget(device: context.device, width: 720, height: spec.height)
+        else { throw Error.encodeFailed("VX texture allocation") }
+        struct Pending {
+            let buffer: CVPixelBuffer
+            let texture: CVMetalTexture
+            let command: MTLCommandBuffer
+            var times: [CMTime]
+        }
+        var pending: Pending?
+        var count = 0
+        func drain() throws {
+            guard let p = pending else { return }
+            defer { pending = nil }
+            p.command.waitUntilCompleted()
+            guard p.command.status == .completed else {
+                throw Error.encodeFailed(p.command.error?.localizedDescription ?? "VX render failed")
+            }
+            for time in p.times {
+                while !input.isReadyForMoreMediaData {
+                    guard writer.status == .writing else {
+                        throw Error.encodeFailed(writer.error?.localizedDescription ?? "VX writer stopped")
+                    }
+                    Thread.sleep(forTimeInterval: 0.00025)
+                }
+                guard adaptor.append(p.buffer, withPresentationTime: time) else {
+                    throw Error.encodeFailed(writer.error?.localizedDescription ?? "VX append failed")
+                }
+                count += 1
+            }
+            progress(min(1, Double(count) / Double(max(1, total))))
+        }
+        var slot = 0
+        while let picture = try camera.next() {
+            if picture.pixels.isEmpty, pending != nil {
+                pending?.times.append(picture.time)
+                continue
+            }
+            guard picture.pixels.count == 720 * 480 * 4,
+                  let cb = context.queue.makeCommandBuffer() else {
+                throw Error.encodeFailed("Invalid VX capture")
+            }
+            let upload = uploads[slot]
+            slot ^= 1
+            picture.pixels.withUnsafeBytes {
+                upload.replace(region: MTLRegionMake2D(0, 0, 720, 480), mipmapLevel: 0,
+                               withBytes: $0.baseAddress!, bytesPerRow: 720 * 4)
+            }
+            context.downscaler.captureArea(into: cb, capture: upload, width: picture.width,
+                                            height: picture.height, destination: raster)
+            var buffer: CVPixelBuffer?
+            var texture: CVMetalTexture?
+            let usage: MTLTextureUsage = [.shaderWrite, .renderTarget, .shaderRead]
+            let attrs = [kCVMetalTextureUsage: usage.rawValue] as CFDictionary
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
+                  let buffer,
+                  CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, attrs,
+                      .bgra8Unorm, CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer),
+                      0, &texture) == kCVReturnSuccess, let texture,
+                  let target = CVMetalTextureGetTexture(texture) else {
+                throw Error.encodeFailed("VX writer texture")
+            }
+            try bypass.encode(into: cb, inputTexture: raster, outputTexture: target, downscale: nil)
+            cb.commit()
+            try drain()
+            pending = Pending(buffer: buffer, texture: texture, command: cb, times: [picture.time])
+        }
+        try drain()
+    }
 }

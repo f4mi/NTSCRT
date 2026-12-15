@@ -347,3 +347,31 @@ extension SourceCropTests {
         }
     }
 }
+
+extension SourceCropTests {
+    func testVXMoviePreservesCropAndHeldTimestamps() async throws {
+        let source = try await makeClip()
+        let url = tmp.appendingPathComponent("vx.mp4")
+        let digital = DigitalSettings(values: [
+            "vx_body": 1, "fields": 2, "frame_rate": 6, "vx_gain": 2, "vx_bloom": 0,
+            "ccd_response": 0, "sensor_noise": 0, "saturation": 1, "quality": 0.95,
+            "keyframe_interval": 0, "data_loss": 0, "sensor": 0, "aliasing": 0.52,
+            "codec": 0, "chroma": 3, "chroma_upsampling": 1, "block_size": 1])
+        let settings = Mp4Exporter.Settings(outputURL: url, outputWidth: 240, outputHeight: 240,
+            downscale: DownscaleSpec(width: 720, height: 720, method: .area),
+            presetPath: "", shaderEnabled: false, glitch: nil, digital: DigitalExport(settings: digital),
+            codec: .h264, averageBitrate: 8_000_000, crop: SourceCrop(ratio: .square, position: 0))
+        try await Mp4Exporter(context: context).export(source: source, paramValues: [:],
+                                                        settings: settings, progress: { _ in })
+        let movie = try await VideoSource(url: url, device: context.device)
+        let reader = try movie.makeSequentialReader()
+        for n in 0..<8 {
+            let frame = try XCTUnwrap(reader.nextFrame())
+            XCTAssertEqual(frame.presentationTime.seconds, Double(n) / 12, accuracy: 0.001)
+        }
+        XCTAssertNil(reader.nextFrame())
+        let image = try await AVAssetImageGenerator(asset: movie.asset).image(at: .zero).image
+        XCTAssertEqual(try hue(of: image, 0.6, 0.25), .red)
+        XCTAssertEqual(try hue(of: image, 0.6, 0.75), .green)
+    }
+}

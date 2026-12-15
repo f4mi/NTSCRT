@@ -25,7 +25,7 @@ enum Session {
         state.sourceURL = url
         try await waitUntil("the source to load", seconds: 60) {
             if let e = state.sourceError { throw CLIError(message: "Couldn't open \(url.lastPathComponent): \(e)") }
-            return state.sourceTexture != nil && state.sourceKind != nil
+            return state.hasSourcePicture && state.sourceKind != nil
         }
         try await waitForChain(state)
     }
