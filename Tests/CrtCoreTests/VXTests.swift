@@ -476,3 +476,46 @@ extension VXTests {
     }
   }
 }
+
+extension VXTests {
+  func testPrismSamplingMatchesGeneralSensor() {
+    for (w, h) in [(43, 31), (7, 5), (1, 1)] {
+      let stride = w * 4 + 12
+      var bytes = (0..<(h * stride)).map { i in
+        i % 4 == 3 ? UInt8(255) : UInt8(truncatingIfNeeded: i * 137)
+      }
+      func read(_ settings: DigitalSettings) -> [UInt8] {
+        bytes.withUnsafeMutableBytes {
+          DigitalVideoRenderer.sense($0.baseAddress!, width: w, height: h, rowBytes: stride,
+                                     to: (16, 12), optics: settings)
+        }
+      }
+      for mix in [0.5, 0.52, 1.0] {
+        let s = body(1, ["aliasing": mix]).s
+        var reference = s
+        reference.values["vx_body"] = 0
+        let result = read(s)
+        let expected = read(reference)
+        let error = zip(result, expected).map { abs(Int($0) - Int($1)) }.max()!
+        XCTAssertLessThanOrEqual(error, 1)
+      }
+    }
+  }
+
+  func testLossFreeTimelineMatchesUnkeyedCapture() throws {
+    guard VXMetal.shared != nil else { throw XCTSkip("Requires VX Metal support") }
+    let s = body(1).s
+    func capture(_ history: DigitalHistory?) -> [UInt8] {
+      var pixels = [UInt8](repeating: 87, count: 720 * 480 * 4)
+      pixels.withUnsafeMutableBytes {
+        DigitalVideoRenderer().process(frame: 0, pixels: $0.baseAddress!, width: 720,
+          height: 480, rowBytes: 720 * 4, captureSize: (720, 480), sourceFPS: 30,
+          settings: s, history: history, earlier: nil)
+      }
+      return pixels
+    }
+    let keyed = DigitalHistory(id: 42, lossFree: true) { _ in s }
+    XCTAssertTrue(capture(keyed) == capture(nil))
+    XCTAssertFalse(DigitalHistory(id: 43) { _ in s }.lossFree)
+  }
+}

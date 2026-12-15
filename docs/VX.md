@@ -12,9 +12,11 @@ Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000
 
 Both camera selectors disable NTSC, Glitch, VCR and CRT. You can enable those stages again after choosing the camera. Use a capture width of 720 for NTSC MiniDV. Larger capture sizes increase processing cost and change the sensor sampling.
 
-On supported Apple silicon, both presets run bloom, CCD readout, grain, smear, tone mapping, denoising, sharpening, 4:1:1 sampling and the 8×8 transform codec in one Metal command buffer. The CPU handles optics, fields and viewfinder composition. The codec falls back to the CPU for keyframed settings, electronic enlargement, nonstandard rasters, other block and chroma formats, bitrate fitting, predicted frames, damage, deblocking and extra generations. Setting `VX_CPU=1` also forces CPU capture for diagnostics. Core ML remains independently selectable.
+On supported Apple silicon, both presets run bloom, CCD readout, grain, smear, tone mapping, denoising, sharpening, 4:1:1 sampling and the 8×8 transform codec in one Metal command buffer. The CPU handles optics, fields and viewfinder composition. Keyframing camera controls keeps the Metal codec active when data loss stays at zero throughout the timeline. The codec falls back to the CPU for electronic enlargement, nonstandard rasters, other block and chroma formats, bitrate fitting, predicted frames, damage, deblocking and extra generations. Setting `VX_CPU=1` also forces CPU capture for diagnostics. Core ML remains independently selectable.
 
-Playback and movie export read directly from the decoder on Apple silicon. Cached clean MiniDV frames skip the camera and codec during playback. The depth cache has a 256 MiB cost target and a 96-entry limit. It checks dimensions and every input byte before reusing a prediction. Distinct inputs still run the model.
+Playback and movie export read directly from the decoder on Apple silicon. With 720-wide Smooth downscaling, the movie exporter samples the 720×480 capture directly in Metal. It applies the original source pixel grid and area weights without writing a full-size intermediate. At higher source rates, a camera-only export can submit a held capture at multiple source timestamps. The sensor still reads intervening fields for the next exposure. The exporter renders every output separately when CRT, Glitch, NTSC or timeline animation is active.
+
+Cached clean MiniDV frames skip the camera and codec during playback. The depth cache has a 256 MiB cost target and a 96-entry limit. It checks dimensions and every input byte before reusing a prediction. Distinct inputs still run the model.
 
 ### Measuring the camera
 

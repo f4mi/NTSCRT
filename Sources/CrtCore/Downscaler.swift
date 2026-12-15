@@ -41,7 +41,7 @@ public final class Downscaler {
     public init(device: MTLDevice) throws {
         self.device = device
         let library = try device.makeLibrary(source: Self.metalSource, options: nil)
-        for fname in ["downscale_nearest", "downscale_area",
+        for fname in ["downscale_nearest", "downscale_area", "capture_area",
                       "downscale_nearestaa_h", "downscale_nearestaa_v",
                       "downscale_bilinear_h", "downscale_bilinear_v",
                       "downscale_bicubic_h", "downscale_bicubic_v",
@@ -82,6 +82,15 @@ public final class Downscaler {
                      dims: (source.width, source.height, destination.width, destination.height),
                      gridW: destination.width, gridH: destination.height)
         }
+    }
+
+    /// Integrate the virtual source raster without materializing its nearest
+    /// enlargement. Keep the original area weights and pixel center rule.
+    func captureArea(into cb: MTLCommandBuffer, capture: MTLTexture,
+                     width: Int, height: Int, destination: MTLTexture) {
+        dispatch(name: "capture_area", into: cb, src: capture, dst: destination,
+                 dims: (width, height, destination.width, destination.height),
+                 gridW: destination.width, gridH: destination.height)
     }
 
     private func dispatch(name: String,
@@ -234,11 +243,10 @@ public final class Downscaler {
     // Averages all source pixels covered by each destination pixel. The right
     // choice when the downscale ratio is large; produces smooth, anti-aliased
     // results without ringing.
-    kernel void downscale_area(
-        texture2d<float, access::sample> src [[texture(0)]],
-        texture2d<float, access::write>  dst [[texture(1)]],
-        constant Dims& d [[buffer(0)]],
-        uint2 gid [[thread_position_in_grid]])
+    template<bool capture>
+    inline void integrate_area(texture2d<float, access::sample> src,
+                               texture2d<float, access::write> dst,
+                               constant Dims& d, uint2 gid)
     {
         if (gid.x >= d.dw || gid.y >= d.dh) return;
         float sx0 = float(gid.x)     * float(d.sw) / float(d.dw);
@@ -256,11 +264,32 @@ public final class Downscaler {
                 float fx = clamp(min(float(x) + 1.0, sx1) - max(float(x), sx0), 0.0, 1.0);
                 int cx = clamp(x, 0, int(d.sw) - 1);
                 float w = fx * fy;
-                acc += src.read(uint2(cx, cy)) * w;
+                uint2 pos = uint2(cx, cy);
+                if (capture) {
+                    uint2 size = uint2(src.get_width(), src.get_height());
+                    pos = ((2 * pos + 1) * size) / (2 * uint2(d.sw, d.sh));
+                }
+                acc += src.read(pos) * w;
                 wsum += w;
             }
         }
         dst.write(acc / max(wsum, 1e-6), gid);
+    }
+    kernel void downscale_area(
+        texture2d<float, access::sample> src [[texture(0)]],
+        texture2d<float, access::write>  dst [[texture(1)]],
+        constant Dims& d [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        integrate_area<false>(src, dst, d, gid);
+    }
+    kernel void capture_area(
+        texture2d<float, access::sample> src [[texture(0)]],
+        texture2d<float, access::write>  dst [[texture(1)]],
+        constant Dims& d [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]])
+    {
+        integrate_area<true>(src, dst, d, gid);
     }
     """
 }

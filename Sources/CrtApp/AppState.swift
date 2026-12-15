@@ -1028,7 +1028,13 @@ final class AppState {
         if timelineKeys.contains(where: { $0.digitalValues.isEmpty }) {
             for k in base.keys.sorted() { hasher.combine(k); hasher.combine(base[k]) }
         }
-        return DigitalHistory(id: hasher.finalize()) { n in
+        // Linear interpolation of zero endpoints cannot introduce loss.
+        // Include the base for sparse keys that inherit their tape settings.
+        let lossFree = digitalSettings["data_loss"] == 0 && timelineKeys.allSatisfy {
+            ($0.digitalValues["data_loss"] ?? 0) == 0
+        }
+        hasher.combine(lossFree)
+        return DigitalHistory(id: hasher.finalize(), lossFree: lossFree) { n in
             let i = ((n % total) + total) % total
             let t = total > 1 ? Double(i) / Double(total - 1) : 0
             return ev.digitalSettings(at: t, base: base)

@@ -49,8 +49,11 @@ public struct DigitalHistory {
     public let id: Int
     /// The settings at a source frame.
     public let settingsAt: (Int) -> DigitalSettings
-    public init(id: Int, settingsAt: @escaping (Int) -> DigitalSettings) {
+    /// Only a timeline with no tape loss can discard reconstructed references.
+    public let lossFree: Bool
+    public init(id: Int, lossFree: Bool = false, settingsAt: @escaping (Int) -> DigitalSettings) {
         self.id = id
+        self.lossFree = lossFree
         self.settingsAt = settingsAt
     }
 }
@@ -95,7 +98,7 @@ public final class DigitalVideoRenderer {
     /// once they changed mid-run, which makes the run unfit to checkpoint).
     private var runSettings: DigitalSettings??
     /// The decoded picture of `lastCapture`, as BGRA at the capture size.
-    private var shown: [UInt8] = []
+    package private(set) var shown: [UInt8] = []
     private var shownSize = (width: 0, height: 0)
 
     /// What the sensor read for the last couple of source frames (before the
@@ -388,7 +391,7 @@ public final class DigitalVideoRenderer {
             let now = settingsFor(c)
             let held = now["data_loss"] > 0 && Int(now["loss_pattern"].rounded()) != 0
             let clean = (c / DigitalCodec.tapeRefresh) * DigitalCodec.tapeRefresh
-            start = history == nil && now.independentVX ? c : max(0, (held ? min(c, clean) : c) - 1)
+            start = history?.lossFree != false && now.independentVX ? c : max(0, (held ? min(c, clean) : c) - 1)
         } else {
             var b = (c / g) * g
             while b > 0 {
@@ -442,7 +445,7 @@ public final class DigitalVideoRenderer {
         } ?? k
         let direct = geometry.width == 720 && geometry.height == 480 && timing.intraOnly
             && vx?.digitalZoom == 1 && VXMetal.supportsDV(settings)
-            && history == nil
+            && history?.lossFree != false
         let sensor = vx?.sensor(source,w:geometry.width,h:geometry.height,frame:readout,encodeDV:direct)
         usedMetalDV = sensor?.coded == true
         if usedMetalDV, let sensor {
@@ -557,6 +560,47 @@ public final class DigitalVideoRenderer {
                 }
                 if ok { return out }
             }
+        }
+        // At full prism mix, the resampled base has zero weight. Read just
+        // the three shifted CCD taps and their unsharp neighborhoods. VX
+        // captures are opaque. Compute column addresses once for all rows.
+        if optics.vx && aliasing >= 0.5 && !oneChip && (width != cw || height != ch) {
+            let kx = Double(width) / Double(cw), ky = Double(height) / Double(ch)
+            let boost = (aliasing * 2 - 1) * 1.5
+            let src = UnsafeRawPointer(base).assumingMemoryBound(to: UInt8.self)
+            var taps: [SIMD4<Int32>] = []
+            for x in 0..<cw {
+                let center = (Double(x) + 0.5) * kx
+                for c in 0..<3 {
+                    let sx = min(width - 1, max(0, Int(center + Double(1-c) * (kx / 3))))
+                    let offset = Int32(sx * 4 + c)
+                    taps.append(SIMD4(sx == 0 ? offset : offset - 4, offset,
+                                      sx == width - 1 ? offset : offset + 4, Int32(x * 4 + c)))
+                }
+            }
+            taps.withUnsafeBufferPointer { columns in
+                out.withUnsafeMutableBufferPointer { pixels in
+                    let target = pixels.baseAddress!
+                    DispatchQueue.concurrentPerform(iterations: ch) { y in
+                        let sy = min(height - 1, Int((Double(y) + 0.5) * ky))
+                        let a = src + max(0, sy - 1) * rowBytes
+                        let b = src + sy * rowBytes
+                        let d = src + min(height - 1, sy + 1) * rowBytes
+                        let row = target + y * cw * 4
+                        for t in columns {
+                            let l = Int(t.x), m = Int(t.y), r = Int(t.z)
+                            let top = Int(a[l]) + Int(a[m]) + Int(a[r])
+                            let mid = Int(b[l]) + Int(b[m]) + Int(b[r])
+                            let low = Int(d[l]) + Int(d[m]) + Int(d[r])
+                            let v = Float(b[m])
+                            let detail = v - Float(top + mid + low) / 9
+                            row[Int(t.w)] = UInt8((v + boost * detail).clamped(0, 255).rounded())
+                        }
+                        for x in 0..<cw { row[x * 4 + 3] = 255 }
+                    }
+                }
+            }
+            return out
         }
         out.withUnsafeMutableBytes { dst in
             var srcBuf = vImage_Buffer(data: base, height: vImagePixelCount(height),

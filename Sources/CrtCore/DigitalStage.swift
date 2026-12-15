@@ -81,6 +81,48 @@ public final class DigitalStage {
     private var roundTrip: MTLTexture?
     private var decodedOutput: (MTLBuffer, MTLTexture, Int)?
 
+    private var captureTexture: MTLTexture?
+    private var rasterTexture: MTLTexture?
+
+    /// Sample every decoded frame, including held captures, because the
+    /// next exposure can use its odd lines or slow-shutter history.
+    func captureRaster(_ frame: VideoSource.SequentialReader.Frame, input: DigitalFrameInput,
+                       spec: DownscaleSpec, context: MetalContext,
+                       into cb: MTLCommandBuffer, held: Bool) -> MTLTexture? {
+        guard context.device.hasUnifiedMemory, input.settings["vx_body"] >= 0.5,
+              spec.width == 720, spec.method == .area else { return nil }
+        if captureTexture == nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+                width: 720, height: 480, mipmapped: false)
+            d.usage = .shaderRead
+            d.storageMode = .shared
+            captureTexture = context.device.makeTexture(descriptor: d)
+        }
+        if rasterTexture?.height != spec.height {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+                width: spec.width, height: spec.height, mipmapped: false)
+            d.usage = [.shaderRead, .shaderWrite]
+            d.storageMode = .private
+            rasterTexture = context.device.makeTexture(descriptor: d)
+        }
+        guard let captureTexture, let rasterTexture else { return nil }
+        return frame.withPixels { source, width, height, stride in
+            renderer.processSource(frame: input.frameIndex, source: source, width: width, height: height,
+                sourceStride: stride, destination: nil, rowBytes: stride,
+                captureSize: input.captureSize, sourceFPS: input.sourceFPS, settings: input.settings,
+                history: input.history, earlier: input.earlier)
+            if !held {
+                renderer.shown.withUnsafeBytes {
+                    captureTexture.replace(region: MTLRegionMake2D(0, 0, 720, 480), mipmapLevel: 0,
+                                           withBytes: $0.baseAddress!, bytesPerRow: 720 * 4)
+                }
+                context.downscaler.captureArea(into: cb, capture: captureTexture,
+                    width: width, height: height, destination: rasterTexture)
+            }
+            return rasterTexture
+        }
+    }
+
     /// The movie decoder already supplies locked BGRA. Write directly to a
     /// buffer-backed texture for the next export pass. The caller waits for
     /// that pass before the next frame can reuse the buffer.

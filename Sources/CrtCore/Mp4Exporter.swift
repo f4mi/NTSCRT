@@ -315,6 +315,10 @@ public final class Mp4Exporter {
             var pass = 0
             var reader = videoReader
             var passFrame = 0
+            var previousOutput: CVPixelBuffer?
+            let timing = digital.map { DigitalTiming(sourceFPS: Double(source.frameRate), settings: $0.settings) }
+            let reuse = chain == nil && glitchRenderer == nil && ntscStage == nil
+                && digital?.history == nil && digital?.settings.independentVX == true
             var ranUp = false
             while true {
                 if !videoInput.isReadyForMoreMediaData {
@@ -367,6 +371,9 @@ public final class Mp4Exporter {
                 guard let cb = self.context.queue.makeCommandBuffer() else {
                     throw Error.encodeFailed("commandBuffer")
                 }
+                let held = reuse && passFrame > 0 && previousOutput != nil
+                    && timing?.capture(ofFrame: passFrame) == timing?.capture(ofFrame: passFrame - 1)
+                var repeatOutput = false
                 var frameInput = scene
                 var frameDownscale = settings.downscale
                 if ntscStage != nil || digitalStage != nil {
@@ -376,6 +383,13 @@ public final class Mp4Exporter {
                                         earlier: clipFrames?.visitor))
                     }
                     if ntscStage == nil, let (stage,input) = digitalFrame,
+                       let spec = frameDownscale,
+                       let texture = stage.captureRaster(frame, input: input, spec: spec,
+                           context: self.context, into: cb, held: held) {
+                        frameInput = texture
+                        frameDownscale = nil
+                        repeatOutput = held
+                    } else if ntscStage == nil, let (stage,input) = digitalFrame,
                        let texture = stage.decoded(frame,input:input,device:self.context.device) {
                         // ExportFrame encodes the same downscale into cb.
                         frameInput = texture
@@ -386,54 +400,64 @@ public final class Mp4Exporter {
                         frameDownscale = nil
                     }
                 }
-                let glitchFrame = zip(glitchRenderer, frameGlitch).map { pair in
-                    GlitchFrame(renderer: pair.0, time: seconds, settings: pair.1)
-                }
-                try ExportFrame.encode(into: cb, pipeline: self.pipeline,
-                                       chain: chain, bypass: bypass, supersample: supersample,
-                                       glitch: glitchFrame,
-                                       inputTexture: frameInput, outputTexture: target,
-                                       downscale: frameDownscale, frameCount: frameIndex + 1,
-                                       feedback: howl?.feedback)
+                let output: CVPixelBuffer
+                if repeatOutput, let previousOutput {
+                    output = previousOutput
+                } else {
+                    let glitchFrame = zip(glitchRenderer, frameGlitch).map { pair in
+                        GlitchFrame(renderer: pair.0, time: seconds, settings: pair.1)
+                    }
+                    try ExportFrame.encode(into: cb, pipeline: self.pipeline,
+                                           chain: chain, bypass: bypass, supersample: supersample,
+                                           glitch: glitchFrame,
+                                           inputTexture: frameInput, outputTexture: target,
+                                           downscale: frameDownscale, frameCount: frameIndex + 1,
+                                           feedback: howl?.feedback)
 
-                var pb: CVPixelBuffer?
-                if let pool = adaptor.pixelBufferPool {
-                    CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
-                }
-                guard let pb else {
-                    throw Error.encodeFailed("pixel buffer pool")
-                }
+                    var pb: CVPixelBuffer?
+                    if let pool = adaptor.pixelBufferPool {
+                        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
+                    }
+                    guard let pb else {
+                        throw Error.encodeFailed("pixel buffer pool")
+                    }
 
-                var cvtex: CVMetalTexture?
-                let rc = CVMetalTextureCacheCreateTextureFromImage(
-                    nil, sharedCache, pb, nil,
-                    .bgra8Unorm,
-                    CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb),
-                    0, &cvtex
-                )
-                guard rc == kCVReturnSuccess, let cvtex,
-                      let pbTex = CVMetalTextureGetTexture(cvtex),
-                      let blit = cb.makeBlitCommandEncoder() else {
-                    throw Error.encodeFailed("cv tex / blit")
-                }
-                blit.copy(from: target,
-                          sourceSlice: 0, sourceLevel: 0,
-                          sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
-                          sourceSize: MTLSize(width: settings.outputWidth,
-                                              height: settings.outputHeight, depth: 1),
-                          to: pbTex,
-                          destinationSlice: 0, destinationLevel: 0,
-                          destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-                blit.endEncoding()
-                cb.commit()
-                cb.waitUntilCompleted()
-                howl?.advance()
+                    var cvtex: CVMetalTexture?
+                    let rc = CVMetalTextureCacheCreateTextureFromImage(
+                        nil, sharedCache, pb, nil,
+                        .bgra8Unorm,
+                        CVPixelBufferGetWidth(pb), CVPixelBufferGetHeight(pb),
+                        0, &cvtex
+                    )
+                    guard rc == kCVReturnSuccess, let cvtex,
+                          let pbTex = CVMetalTextureGetTexture(cvtex),
+                          let blit = cb.makeBlitCommandEncoder() else {
+                        throw Error.encodeFailed("cv tex / blit")
+                    }
+                    blit.copy(from: target,
+                              sourceSlice: 0, sourceLevel: 0,
+                              sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                              sourceSize: MTLSize(width: settings.outputWidth,
+                                                  height: settings.outputHeight, depth: 1),
+                              to: pbTex,
+                              destinationSlice: 0, destinationLevel: 0,
+                              destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+                    blit.endEncoding()
+                    cb.commit()
+                    cb.waitUntilCompleted()
+                    howl?.advance()
 
+                    guard cb.status == .completed else {
+                        throw Error.encodeFailed(cb.error?.localizedDescription ?? "Metal frame failed")
+                    }
+                    output = pb
+                    if reuse { previousOutput = pb }
+                }
                 let pts = pass == 0
                     ? frame.presentationTime
                     : CMTimeAdd(frame.presentationTime,
                                 CMTimeMultiply(clipDuration, multiplier: Int32(pass)))
-                if !adaptor.append(pb, withPresentationTime: pts) {
+                if !adaptor.append(output, withPresentationTime: pts) {
                     throw Error.encodeFailed("adaptor.append: \(writer.error?.localizedDescription ?? "?")")
                 }
 
