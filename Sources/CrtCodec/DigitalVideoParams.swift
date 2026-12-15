@@ -9,6 +9,7 @@ import Foundation
 public struct DigitalParam: Identifiable, Sendable {
     /// In the panel's order: the codec first, as the stage's main choice.
     public enum Group: String, CaseIterable, Sendable {
+        case vx = "MiniDV camera"
         case compression = "Compression"
         case capture = "Capture"
         case picture = "Picture"
@@ -42,8 +43,8 @@ public struct DigitalParam: Identifiable, Sendable {
             step: 1),
         DigitalParam(
             id: "fields", label: "Fields", group: .capture,
-            kind: .choice(["Progressive", "One field", "Woven fields", "Blended fields"]), defaultValue: 1,
-            help: "Interlaced cameras like the VX1000 record each frame as two fields of alternate lines, taken a moment apart. One field keeps just one, as most DV reached the web: the CRT gets half as many lines, each twice as tall, and draws a scanline per line — the 240p look — while anywhere without the CRT each line shows twice, turning diagonals to stairs. Woven fields shows the two together: anything that moved between them breaks into comb teeth, which the codec then struggles with. Blended fields mixes them instead, the cheap deinterlacing of DV on the web: moving things get a ghosted double edge and the picture softens a little. Both need a clip with motion; the earlier field comes from the frame before."),
+            kind: .choice(["Progressive", "One field", "Woven fields", "Blended fields", "Bob", "Adaptive", "DV bob", "DV adaptive"]), defaultValue: 1,
+            help: "Interlaced cameras like the VX1000 record each frame as two fields of alternate lines, taken a moment apart. One field keeps just one, as most DV reached the web: the CRT gets half as many lines, each twice as tall, and draws a scanline per line — the 240p look — while anywhere without the CRT each line shows twice, turning diagonals to stairs. Woven fields shows the two together: anything that moved between them breaks into comb teeth, which the codec then struggles with. Blended fields mixes them instead, the cheap deinterlacing of DV on the web: moving things get a ghosted double edge and the picture softens a little. Bob interpolates missing lines. Adaptive preserves static detail. For existing interlaced footage choose DV bob or DV adaptive to work with the fields already in each frame."),
         DigitalParam(
             id: "sensor", label: "Sensor", group: .capture,
             kind: .choice(["Three chips", "One chip (webcam)", "One chip (camcorder)"]), defaultValue: 0,
@@ -166,7 +167,7 @@ public struct DigitalParam: Identifiable, Sendable {
             id: "mosh_speed", label: "Motion speed", group: .errors,
             kind: .slider(min: -1, max: 1, percent: true, unit: ""), defaultValue: 0.5,
             help: "How fast the added motion pushes the picture, and which way: right or left, down or up, in or out, clockwise or counterclockwise. At 100% the picture's edge moves a fortieth of its width every frame."),
-    ]
+    ] + vxControls
 
     /// The settings the stage starts with in a new window (it starts
     /// switched off), and what a user gets the first time they switch it
@@ -223,7 +224,7 @@ public struct DigitalParam: Identifiable, Sendable {
     /// where keyframes fall, the color layout, and how the sensor samples
     /// through the lens. They hold for a whole render (keyframes on
     /// the timeline don't animate them).
-    public static let structureIDs: Set<String> = ["frame_rate", "keyframe_interval", "chroma",
+    public static let structureIDs: Set<String> = ["vx_body", "frame_rate", "keyframe_interval", "chroma",
                                                     "fields", "aliasing", "codec", "sensor", "block_size"]
 
     /// Controls that do nothing with a codec, so the panel hides them:
@@ -270,9 +271,10 @@ public enum FieldMode: Int, CaseIterable, Sendable {
     case woven
     /// Both fields mixed together (a blend deinterlacer).
     case blended
+    case bob, adaptive, recordedBob, recordedAdaptive
 
     /// Two moments in one frame: needs the frame before as well.
-    public var isInterlaced: Bool { self == .woven || self == .blended }
+    public var isInterlaced: Bool { self == .woven || self == .blended || self == .bob || self == .adaptive }
 }
 
 public enum ChromaSubsampling: Int, CaseIterable, Sendable {
@@ -411,6 +413,7 @@ public struct DigitalFormat: Identifiable, Sendable {
                      "quality": 0.749, "keyframe_interval": 4, "fixed_bitrate": 0.8,
                      "deblocking": 0.6, "data_loss": 0.15, "datamosh": 0],
             blurb: "A squeezed bitrate and lost packets that smear until the next keyframe."),
+        vx(1), vx(2),
         DigitalFormat(
             id: "minidv", name: "MiniDV", width: 720,
             values: ["frame_rate": 30, "fields": 1, "aliasing": 0.6,

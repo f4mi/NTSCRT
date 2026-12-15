@@ -1,0 +1,86 @@
+# NTSCRT VX for macOS
+
+Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000**. These buttons turn off the analog stages and set a 720-pixel capture width. The toolbar presets retain the rest of your chain. Choose a 4:3 crop to fill a standard NTSC screen. Start with a progressive 59.94 fps source for motion. A lower-rate source cannot recover missing moments.
+
+* **Viewfinder** defaults to Clean, like a tape transfer. REC, STBY and Playback burn text into the render. Zebra also prints if selected. The counter uses clip time. Battery and tape are simulated. The audio readout does not change the sound.
+* **Power zoom** starts at Fixed. Choose Push in, set Zoom position to 35%, then vary pressure and start time. The motor accelerates and brakes on a logarithmic zoom path. Cropping a source cannot recover lens detail beyond the source resolution.
+* **Capture → Fields** offers progressive, line doubling, weave, blend, bob or motion-adaptive reconstruction. Use DV bob or DV adaptive on already interlaced frames. These work at frame rate, retain the even rows and interpolate alternate rows. DV adaptive tests for combed edges. Simulated adaptive compares consecutive frames. Avoid resizing interlaced input before processing.
+* **Gain** is automatic by default. For comparisons lock it to a known value. Sensor noise at 50% is the nominal model and Low-light noise at 100% applies full gain to noise. Turn off Noise reduction when comparing grain before filtering.
+* **Transition** controls the Fade slider. Overlap, Wipe, Dot, Still and Lumi. key use the clip's first frame as memory. Trail uses up to eight previous images. The shared controls allow combinations the physical machines would lock out.
+
+## Research and calibration
+
+The emulation uses camera specifications, operator instructions and qualitative reports. No firmware was extracted. The image model assumes an already exposed sRGB source and estimates light by inverting its transfer curve. Dark scenes are ambiguous. A black wall in sunlight can look like a night scene to the gain meter.
+
+In linear light, a separate effective well per color receives exposure-scaled photons. Counts below 12 electrons use Poisson sampling. Above that the model approximates shot and read noise with matching variance. It adds fixed pixel response, dark offsets, sparse hot sites, a column term and changing line bias. Gain precedes gamma, picture processing, quarter-width chroma and intraframe coding. The VX1000 and VX2000 use estimated effective wells of 17,500 and 29,000 electrons and read floors of 8.5 and 6.4 electrons respectively. These are tuning assumptions. The comparative low-light behavior follows the 4 lx and 2 lx ratings and [David Ruether's camera comparison](https://www.dvinfo.net/sony/reports/vx2k-dr1.php). Those ratings cannot determine a sensor's noise distribution.
+
+For a measured match, capture static, uniformly lit neutral patches and a covered lens at 0, +6, +12 and +18 dB, fixed shutter, iris, white balance and ND. Transfer DV directly. Compare a matching render at the same decoded luma and resolution. Run `scripts/vx-noise.py original.dv --render simulated.dv --crop 288 192 128 96`. The tool reports temporal RMS from adjacent differences, drift, column RMS and residual static variation per Y, Cb and Cr plane. Positive dB means the render is noisier. Avoid moving scenes, gradients, auto exposure changes, frame duplication and web recompression. Static variation includes texture. There is no measured camera match yet.
+
+## Depth Pro 2
+
+Optical bloom runs without external files. For **noncommercial scientific research only**, see [Apple's model terms](https://github.com/apple-aiml-research/ml-depth-pro-2/blob/main/LICENSE_MODEL) and [Core ML interface](https://github.com/apple-aiml-research/ml-depth-pro-2/tree/main/demo). This repository contains no weights. On Apple silicon with macOS 15+, Xcode and uv, run `scripts/vx-depth.sh --research` to export locally. Put the resulting Research folder beside the app or point VX_DEPTH_MODEL at the compiled .mlmodelc directory. Restart and select **Bloom source → Depth Pro 2**.
+
+Core ML uses CPU and GPU on the M5 Max. The Small model takes 512×384 RGB in float16. The one-frame window makes seeks repeatable. It does not use temporal attention. A two-scale highlight pass estimates emitter inverse depth by dividing blurred depth-weighted energy by blurred energy. Spill falls across depth discontinuities. This is a creative approximation of scattering. Missing or failing models fall back to optical bloom. First inference may pause for compilation.
+
+## Export
+
+The graphical app retains source cadence and display aspect. A 720-wide VX capture uses a 720×480 internal raster. A normal 4:3 PNG export at 720 wide has 540 square-pixel lines. Woven video in a normal export may carry progressive metadata.
+
+For an actual bottom-field-first NTSC DV25 file use FFmpeg with the bundled helper. It center crops progressive input to 4:3, normalizes to 59.94 ticks, keeps the app at the native raster and encodes 29.97 fps 4:1:1 DV. The first frame duplicates one instant. Audio, if present, becomes stereo 48 kHz PCM. Allow temporary space for two ProRes files. The app stage still applies its own DCT approximation at maximum quality before the final DV encode.
+
+```sh
+scripts/vx-dv.sh vx1000 input.mov output.dv 'vx_osd=REC,vx_servo=1,vx_zoom=0.35'
+scripts/vx-dv.sh vx2000 input.mov clean.dv
+ffmpeg -i output.dv -vf idet -f null -
+```
+
+For a 59.94p viewing copy use `ffmpeg -i output.dv -vf bwdif=mode=send_field:parity=bff -c:v libx264 -crf 15 -c:a aac viewing.mp4`.
+
+## Camera detail checklist
+
+The [VX1000 operating instructions](https://upload.cyfrowe.pl/cyfrowe/instrukcje/kamery/sony/instrukcja_sony_vx1000_eng.pdf) cover recording, menu and manual settings on pages 10–12, 20–24 and 32–52, specifications on 71 and the viewfinder on 80. The [VX2000 operating instructions](https://www.sony.com/electronics/support/res/manuals/W000/W0003137M.pdf) cover recording on pages 20–22, effects and exposure on 36–57, specifications on 161 and indicators on 169. The controls below combine new modeling with the upstream color, detail and codec stages. Effects share a palette across both bodies.
+
+| # | Behavior | Implementation |
+|---|---|---|
+| 1 | Prism color separation | Three full RGB samples at each sensor site |
+| 2 | CCD vertical smear | Bright columns leak along readout |
+| 3 | Channel saturation | Independent clipping and highlight knee |
+| 4 | Optical flare | Scene-dependent veil |
+| 5 | Iris | Open through f/11 |
+| 6 | Aperture ramp | f/1.6 to f/2.1 or f/2.4 at telephoto |
+| 7 | VX1000 ND | One-tenth transmission |
+| 8 | VX2000 dual ND | Quarter or one thirty-second transmission |
+| 9 | Manual gain | 3 dB steps through +18 dB |
+| 10 | Gain shift | VX1000 −3 dB |
+| 11 | AGC limit | VX2000 +6 or +12 dB ceilings |
+| 12 | AE shift | Exposure compensation |
+| 13 | Back light | Positive exposure bias |
+| 14 | Spotlight | Negative exposure bias |
+| 15 | Fast shutter | Exposure attenuation through 1/10000, without undoing recorded blur |
+| 16 | Slow shutter | Integrate and hold at 1/4, 1/8, 1/15 or 1/30 |
+| 17 | Indoor WB | Tungsten correction |
+| 18 | Outdoor WB | Daylight trim |
+| 19 | WB shift | Adjustable red and blue balance |
+| 20 | Color level | Custom saturation |
+| 21 | Sharpness | Adjustable detail halos |
+| 22 | DV color | Horizontal 4:1:1 subsampling |
+| 23 | Intraframe coding | Independent DCT frames |
+| 24 | Fader | Keyframed black fade |
+| 25 | Monotone fader | Gradual desaturation |
+| 26 | Overlap | First-frame dissolve |
+| 27 | Wipe | Horizontal reveal |
+| 28 | Dot | Tile reveal |
+| 29 | Negative art | Reversed channels |
+| 30 | Sepia | Warm monochrome |
+| 31 | B&W | Luma-only effect |
+| 32 | Solarize | Fold bright values |
+| 33 | Slim | Vertical expansion |
+| 34 | Stretch | Horizontal expansion |
+| 35 | Still | Memory frame overlay |
+| 36 | Flash motion | Adjustable sample and hold |
+| 37 | Lumi. key | Brightness-based memory key |
+| 38 | Trail | Decaying prior frames |
+| 39 | Old movie | Sepia and cinema bars |
+| 40 | Zebra | Diagonal 70 or 100 level guides |
+
+The display uses [SonyCam Original by Xane Myers](https://fontstruct.com/fontstructions/show/1646448), supplied under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). The original font, readme and license are in Assets/SonyCam. Layout and indicators are reconstructed from the manuals. Timing, glyph placement, exposure curves, motor response and optical parameters remain approximations.

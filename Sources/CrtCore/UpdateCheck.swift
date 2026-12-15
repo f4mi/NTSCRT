@@ -21,8 +21,8 @@ public enum UpdateCheck {
         case failed(String)
     }
 
-    public static let feed = URL(string: "https://api.github.com/repos/finnmckenty/NTSCRT/releases/latest")!
-    public static let releasesPage = URL(string: "https://github.com/finnmckenty/NTSCRT/releases")!
+    public static let feed = URL(string: "https://api.github.com/repos/f4mi/NTSCRT/releases/latest")!
+    public static let releasesPage = URL(string: "https://github.com/f4mi/NTSCRT/releases")!
 
     /// The release a version string belongs to: "v0.22.1", "0.22.1" and
     /// "0.22.1-3-gf1f92f1" are all [0, 22, 1]; "dev" is nil.

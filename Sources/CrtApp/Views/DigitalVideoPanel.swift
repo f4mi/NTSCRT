@@ -25,6 +25,20 @@ struct DigitalVideoPanel: View {
                     .help("Record the picture with a digital camera and codec before it goes out as an analog signal. Ready-made formats — webcam, video call, MiniDV and more — are in the toolbar's Preset menu, and also set the Downscale resolution.")
             }
             if panelExpanded {
+                HStack {
+                    ForEach(["vx1000","vx2000"],id: \.self) { id in
+                        Button(id.uppercased()) {
+                            if let format = DigitalFormat.byID[id] {
+                                state.applyDigitalFormat(format)
+                                state.setDigitalEnabled(true)
+                                state.ntscEnabled = false
+                                state.shaderEnabled = false
+                                state.glitchEnabled = false
+                                state.vcrEnabled = false
+                            }
+                        }
+                    }
+                }.help("Load a camera and switch off NTSC, VCR, Glitch and CRT for a clean MiniDV signal.")
                 Group {
                     ForEach(DigitalParam.Group.allCases, id: \.self) { group in
                         DigitalGroup(group: group)
@@ -46,6 +60,20 @@ private struct DigitalGroup: View {
     let group: DigitalParam.Group
     @State private var expanded = true
 
+    private func visible(_ p: DigitalParam) -> Bool {
+        let s = state.digitalSettings
+        guard p.group == group, p.applies(to:s.codec) else { return false }
+        guard group == .vx, p.id != "vx_body" else { return true }
+        guard s["vx_body"] >= 0.5 else { return false }
+        switch p.id {
+        case "vx_limit": return s["vx_body"] > 1.5 && s["vx_gain"] < 0.5
+        case "vx_pressure", "vx_start": return s["vx_servo"] >= 0.5
+        case "vx_mix": return s["vx_memory"] >= 0.5
+        case "vx_audio", "vx_tape", "vx_battery": return s["vx_osd"] >= 0.5
+        default: return true
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
@@ -61,8 +89,12 @@ private struct DigitalGroup: View {
             }
             if expanded {
                 // Only the controls the chosen codec has.
-                ForEach(DigitalParam.all.filter { $0.group == group && $0.applies(to: state.digitalSettings.codec) }) { param in
+                ForEach(DigitalParam.all.filter(visible)) { param in
                     DigitalControl(param: param)
+                    if param.id == "vx_depth" && state.digitalSettings["vx_depth"] >= 0.5 {
+                        Text(VXDepth.installed ? "Depth Pro 2 · Core ML · Research only" : "Depth model unavailable. Using optical bloom.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -93,7 +125,9 @@ private struct DigitalControl: View {
                     Spacer()
                     Picker("", selection: Binding(get: { Int(value.wrappedValue.rounded()) },
                                                   set: { value.wrappedValue = Double($0) })) {
-                        ForEach(names.indices, id: \.self) { i in Text(names[i]).tag(i) }
+                        ForEach(names.indices, id: \.self) { i in
+                            Text(names[i]).tag(i).disabled(unavailable(i))
+                        }
                     }
                     .labelsHidden()
                     .fixedSize()
@@ -127,6 +161,12 @@ private struct DigitalControl: View {
         .opacity(idle ? 0.45 : 1)
         .padding(.leading, 12)
         .help(reason ?? param.help)
+    }
+
+    private func unavailable(_ index: Int) -> Bool {
+        let body = state.digitalSettings["vx_body"]
+        if body == 1 { return (param.id == "vx_nd" || param.id == "vx_digital") && index == 2 }
+        return body == 2 && param.id == "vx_gain" && index == 1
     }
 
     /// Why the control does nothing right now: it works on another that's at 0.

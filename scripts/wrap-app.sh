@@ -28,6 +28,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resourc
 cp ".build/$CONFIG/crt-app" "$APP/Contents/MacOS/NTSCRT"
 cp Vendor/librashader/librashader.dylib "$APP/Contents/Frameworks/librashader.dylib"
 cp Assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp -R Assets/SonyCam "$APP/Contents/Resources/"
 # Bundled look presets: whatever is in presets/ at build time shows up in the
 # Preset menu, so adding one is just dropping a .json file in there.
 if [[ -d presets ]]; then
@@ -65,10 +66,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <dict>
     <key>CFBundleDevelopmentRegion</key>      <string>en</string>
     <key>CFBundleExecutable</key>             <string>NTSCRT</string>
-    <key>CFBundleIdentifier</key>             <string>local.ntscrt</string>
+    <key>CFBundleIdentifier</key>             <string>local.ntscrt.vx</string>
     <key>CFBundleInfoDictionaryVersion</key>  <string>6.0</string>
-    <key>CFBundleName</key>                   <string>NTSCRT</string>
-    <key>CFBundleDisplayName</key>            <string>NTSCRT</string>
+    <key>CFBundleName</key>                   <string>NTSCRT VX</string>
+    <key>CFBundleDisplayName</key>            <string>NTSCRT VX</string>
     <key>CFBundlePackageType</key>            <string>APPL</string>
     <key>CFBundleShortVersionString</key>     <string>REPLACE_VERSION</string>
     <key>CFBundleVersion</key>                <string>REPLACE_VERSION</string>

@@ -1,3 +1,7 @@
+# NTSCRT VX · MiniDV for macOS
+
+This fork adds VX1000 and VX2000 camera profiles, CCD modeling, power zoom, field processing, a SonyCam viewfinder and optional Depth Pro 2 research support. Open **Digital video** and click **VX1000** or **VX2000**. See the [camera guide, calibration procedure and DV export commands](docs/VX.md). The Windows port is unchanged. Build locally using [the upstream instructions](DEVELOPMENT.md) and `bash scripts/wrap-app.sh release`. The releases and general instructions below describe upstream NTSCRT.
+
 # NTSCRT
 
 ![NTSCRT — the full NTSC + CRT pipeline on the left of the compare split, untouched source on the right, with a keyframed animation on the timeline below](docs/header.webp)

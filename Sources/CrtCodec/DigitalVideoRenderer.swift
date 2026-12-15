@@ -14,7 +14,8 @@ public struct DigitalTiming: Equatable, Hashable, Sendable {
         self.sourceFPS = max(1, sourceFPS)
         // Whole frames a second (looks saved before the slider snapped
         // may hold fractions).
-        captureFPS = min(self.sourceFPS, max(1, settings["frame_rate"].rounded()))
+        let fps = settings["frame_rate"].rounded()
+        captureFPS = min(self.sourceFPS, settings.vx && fps == 30 && abs(self.sourceFPS-59.94) < 0.02 ? 30000/1001 : max(1,fps))
         let seconds = settings["keyframe_interval"]
         keyframeEvery = seconds <= 0 ? 1 : max(2, Int((seconds * captureFPS).rounded()))
     }
@@ -159,6 +160,7 @@ public final class DigitalVideoRenderer {
                         earlier: DigitalFrameVisitor? = nil,
                         deferRerunAbove: Int? = nil) {
         deferredPixels = nil
+        let captureSize = settings.vx && captureSize.width == 720 ? (width:720,height:480) : captureSize
         let structure = settings
         let timing = DigitalTiming(sourceFPS: sourceFPS, settings: structure)
         let geometry = CodecGeometry(width: captureSize.width, height: captureSize.height,
@@ -188,20 +190,29 @@ public final class DigitalVideoRenderer {
                                     aliasing: structure["aliasing"], sensor: structure["sensor"])
         if sensingKey != sensedFor || earlier == nil { sensed.removeAll() }
         sensedFor = sensingKey
-        let sensedNow = Self.sense(pixels, width: width, height: height, rowBytes: rowBytes, to: captureSize,
-                                   optics: structure)
+        func sample(_ ptr: UnsafeMutableRawPointer, _ w: Int, _ h: Int, _ rb: Int, _ f: Int) -> [UInt8] {
+            let optics = settingsFor(capture: timing.capture(ofFrame:f))
+            let z = optics.vx ? VXCamera(optics,time:Double(f)/timing.sourceFPS).zoom : 1
+            let effect = optics.vx ? optics.vxIndex("effect",7):0
+            let cw = max(1,Int((Double(w)/z*(effect == 6 ? 0.75:1)).rounded()))
+            let ch = max(1,Int((Double(h)/z*(effect == 5 ? 0.75:1)).rounded()))
+            let center = ptr + ((h-ch)/2)*rb + ((w-cw)/2)*4
+            return Self.sense(center,width:cw,height:ch,rowBytes:rb,to:captureSize,optics:optics)
+        }
+        if structure.vx || lastSettings?.vx == true { sensed.removeAll() }
+        let sensedNow = sample(pixels,width,height,rowBytes,n)
         // The same frame number reading differently is another clip (or
         // another crop of it): nothing remembered belongs to it.
         if let same = sensed.first(where: { $0.frame == n }), same.pixels != sensedNow { sensed.removeAll() }
         let fieldMode = structure.fields
         /// What the sensor read of source frame `f`: nil when it can't be had.
         func sensedFrame(_ f: Int) -> [UInt8]? {
-            if f == n || earlier == nil { return sensedNow }
+            if f == n { return sensedNow }
+            if earlier == nil { return structure.vx ? sample(pixels,width,height,rowBytes,f) : sensedNow }
             if let hit = sensed.first(where: { $0.frame == f }) { return hit.pixels }
             var out: [UInt8]?
             let ok = earlier!(f) { base, w, h, rb in
-                out = Self.sense(UnsafeMutableRawPointer(mutating: base), width: w, height: h, rowBytes: rb,
-                                 to: captureSize, optics: structure)
+                out = sample(UnsafeMutableRawPointer(mutating:base),w,h,rb,f)
             }
             guard ok, let out else { return nil }
             sensed.append((f, out))
@@ -209,13 +220,65 @@ public final class DigitalVideoRenderer {
             return out
         }
         /// The picture the camera hands the codec for source frame `f`.
-        func captured(_ f: Int) -> [UInt8]? {
+        func exposure(_ f: Int) -> [UInt8]? {
+            let settings = settingsFor(capture:timing.capture(ofFrame:f))
+            if settings.vx {
+                let camera = VXCamera(settings,time:Double(f)/timing.sourceFPS)
+                if camera.shutter < 60 {
+                    let count = max(1,min(60,Int((timing.sourceFPS/Double(camera.shutter)).rounded())))
+                    let end = f/count*count
+                    var sum = [Float](repeating:0,count:captureSize.width*captureSize.height*4)
+                    var samples: Float = 0
+                    for k in max(0,end-count+1)...end {
+                        guard let p = sensedFrame(k) else { continue }
+                        for i in sum.indices { sum[i] += Self.srgbToLinear[Int(p[i])] }
+                        samples += 1
+                    }
+                    if samples > 0 { return sum.map { UInt8(min(255,Self.linearToSRGB($0/samples)+0.5)) } }
+                }
+            }
             // (The earlier field first: frames are asked for in order.)
             let before = fieldMode.isInterlaced && f > 0 ? sensedFrame(f - 1) : nil
             guard let now = sensedFrame(f) else { return nil }
             return Self.fields(now, before: before, size: captureSize, mode: fieldMode)
         }
-        let current = captured(n) ?? Self.fields(sensedNow, before: nil, size: captureSize, mode: fieldMode)
+        func captured(_ f: Int) -> [UInt8]? {
+            let settings = settingsFor(capture:timing.capture(ofFrame:f))
+            guard settings.vx else { return exposure(f) }
+            let memory = settings.vxIndex("memory",4)
+            let transition = settings.vxIndex("transition",4)
+            let mix = settings["vx_mix"], fade = settings["vx_fade"]
+            guard memory != 0 || (transition >= 2 && fade > 0) else { return exposure(f) }
+            let interval = 1+Int(mix*min(timing.sourceFPS,60))
+            let start = memory == 2 ? f/interval*interval : f
+            guard var p = exposure(start) else { return nil }
+            if memory == 4 {
+                let length = 1+Int(mix*7)
+                for k in max(0,f-length)..<f {
+                    guard let prev = sensedFrame(k) else { continue }
+                    let weight = 0.8*pow(mix,Double(f-k)/Double(length))
+                    for i in p.indices { p[i] = max(p[i],UInt8(Double(prev[i])*weight)) }
+                }
+            }
+            if memory == 1 || memory == 3 || (transition >= 2 && fade > 0) {
+                guard let still = sensedFrame(0) else { return p }
+                for j in 0..<(p.count/4) {
+                    let i = j*4
+                    let x = j%captureSize.width, y = j/captureSize.width
+                    var alpha = memory == 1 ? mix : 0
+                    let luma = 77*Int(still[i+2])+150*Int(still[i+1])+29*Int(still[i])
+                    if memory == 3 && Double(luma) < mix*65280 { alpha = 1 }
+                    if transition == 2 { alpha += (1-alpha)*fade }
+                    if transition == 3 && Double(x) < fade*Double(captureSize.width) { alpha = 1 }
+                    if transition == 4 && Double((x/8*37+y/8*71)%101) < fade*101 { alpha = 1 }
+                    for c in 0..<3 {
+                        p[i+c] = UInt8((Double(p[i+c])*(1-alpha)+Double(still[i+c])*alpha).rounded())
+                    }
+                }
+            }
+            return p
+        }
+        let current = captured(structure.vx ? timing.frame(ofCapture:c) : n) ?? Self.fields(sensedNow, before: nil, size: captureSize, mode: fieldMode)
         defer {
             // Keep this frame (and the one before) for the next call.
             sensed.removeAll { $0.frame == n }
@@ -324,7 +387,11 @@ public final class DigitalVideoRenderer {
     private func advance(capture k: Int, source: [UInt8], geometry: CodecGeometry, timing: DigitalTiming,
                          settings: DigitalSettings, key: StreamKey, history: DigitalHistory?) {
         if state == nil { state = CodecState(geometry: geometry) }
-        let picture = Self.capture(source, geometry: geometry, settings: settings, index: k)
+        let vx = settings.vx ? VXCamera(settings,time:Double(k)/timing.captureFPS) : nil
+        let sensor = vx?.sensor(source,w:geometry.width,h:geometry.height,frame:k)
+        var electronics = settings
+        if vx != nil { electronics.values["sensor_noise"] = 0 }
+        let picture = Self.capture(sensor?.pixels ?? source, geometry: geometry, settings: electronics, index: k)
         var kind = timing.kind(ofCapture: k, datamosh: settings.effective("datamosh"))
         if kind != .intraOnly && state?.encoder == nil { kind = .key }
         let frame = DigitalCodec.FrameSettings(
@@ -348,6 +415,7 @@ public final class DigitalVideoRenderer {
         lastRunLength += 1
         lastCapture = k
         shown = Self.present(result.picture, geometry: geometry, settings: settings, step: result.step)
+        vx?.display(&shown,geometry.width,geometry.height,time:Double(k)/timing.captureFPS,db:sensor?.db ?? 0)
         shownSize = (geometry.width, geometry.height)
 
         // A run under one set of settings can be checkpointed at keyframes
@@ -722,6 +790,26 @@ public final class DigitalVideoRenderer {
                     (o + y * cw * 4).update(from: o + (y - 1) * cw * 4, count: cw * 4)
                 }
             }
+        case .bob, .adaptive, .recordedBob, .recordedAdaptive:
+            let adaptive = mode == .adaptive || mode == .recordedAdaptive
+            let recorded = mode == .recordedBob || mode == .recordedAdaptive
+            guard ch > 1 else { return now }
+            for y in stride(from:1,to:ch,by:2) {
+                let up = (y-1)*cw*4, down = (y+1 < ch ? y+1:y-1)*cw*4
+                for x in 0..<cw {
+                    let j = (y*cw+x)*4
+                    let a = up+x*4, b = down+x*4
+                    if adaptive {
+                        if recorded {
+                            let d1 = Int(now[j+1])-Int(now[a+1]), d2 = Int(now[j+1])-Int(now[b+1])
+                            if d1*d2 <= 144 { continue }
+                        } else if let before, before.count == now.count {
+                            if (0..<3).allSatisfy({ abs(Int(before[j+$0])-Int(now[j+$0])) < 10 }) { continue }
+                        } else { continue }
+                    }
+                    for c in 0..<3 { out[j+c] = UInt8((Int(now[a+c])+Int(now[b+c])+1)/2) }
+                }
+            }
         case .woven, .blended:
             if let before, before.count == now.count {
                 out.withUnsafeMutableBufferPointer { op in
@@ -776,7 +864,7 @@ public final class DigitalVideoRenderer {
         let sensorGain = (lowLight > 0 && noise > 0) || curve.exposure > 0
             ? Self.sensorGain(medianLuma: Self.medianLuma(bgra, width: w, height: h)) : 1
         if lowLight > 0 && noise > 0 { noise *= 1 + lowLight * (sensorGain - 1) }
-        if curve.exposure > 0 {
+        if curve.exposure > 0 && !settings.vx {
             let exposure = curve.exposureGain(meteredMean: Self.meteredMean(bgra, width: w, height: h,
                                                                             gains: (gainR, gainG, gainB)),
                                               sensorGain: sensorGain)
