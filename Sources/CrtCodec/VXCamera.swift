@@ -18,7 +18,7 @@ extension DigitalParam {
     return [
       choice(
         "body", "Camera", ["Off", "VX1000", "VX2000"],
-        "Use the toolbar presets for matching codec and picture controls."),
+        "Choosing a camera loads its full preset, resets camera controls and turns off comparison and analog effects."),
       choice(
         "osd", "Viewfinder", ["Clean", "REC", "STBY", "Playback"],
         "Burn the selected display into the output. Clean leaves the tape image alone."),

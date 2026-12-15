@@ -27,11 +27,15 @@ struct DigitalVideoPanel: View {
             if panelExpanded {
                 HStack {
                     ForEach(["vx1000","vx2000"],id: \.self) { id in
+                        let active = state.digitalEnabled && state.digitalSettings["vx_body"].rounded() == (id == "vx1000" ? 1 : 2)
                         Button(id.uppercased()) {
                             if let format = DigitalFormat.byID[id] {
                                 state.selectDigitalPreset(format)
                             }
                         }
+                        .buttonStyle(.borderedProminent)
+                        .tint(active ? Color.accentColor : Color.secondary)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }.help("Load a camera and switch off NTSC, VCR, Glitch and CRT for a clean MiniDV signal.")
                 Group {
@@ -106,6 +110,10 @@ private struct DigitalControl: View {
     private var value: Binding<Double> {
         Binding(get: { state.digitalSettings[param.id] },
                 set: { v in
+                    if param.id == "vx_body" {
+                        state.selectCameraBody(Int(v.rounded()))
+                        return
+                    }
                     let step = param.step
                     state.setDigitalValue(param.id, step.map { (v / $0).rounded() * $0 } ?? v)
                 })

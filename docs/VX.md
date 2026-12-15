@@ -1,6 +1,6 @@
 # NTSCRT VX for macOS
 
-Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000**. These buttons turn off the analog stages and set a 720-pixel capture width. The toolbar’s **Camera only** presets do the same. Saved looks keep their original effects. Choose a 4:3 crop to fill a standard NTSC screen. Start with a progressive 59.94 fps source for motion. A lower-rate source cannot recover missing moments.
+Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000**. The highlighted button shows the active camera. The buttons, **MiniDV camera → Camera** dropdown and toolbar **Camera only** presets all load the full profile, reset camera controls, select Smooth sampling at 720 pixels and turn off comparison and analog effects. Saved looks keep their original effects. Choose a 4:3 crop to fill a standard NTSC screen. Start with a progressive 59.94 fps source for motion. A lower-rate source cannot recover missing moments.
 
 * **Viewfinder** defaults to Clean, like a tape transfer. REC, STBY and Playback burn text into the render. Zebra also prints if selected. The counter uses clip time. Battery and tape are simulated. The audio readout does not change the sound.
 * **Power zoom** starts at Fixed. Choose Push in, set Zoom position to 35%, then vary pressure and start time. The motor accelerates and brakes on a logarithmic zoom path. Choose **VX1000E take** to replay a measured move with only the start time adjustable. Cropping a source cannot recover lens detail beyond the source resolution.
@@ -10,13 +10,19 @@ Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000
 
 ## Playback performance
 
-Both camera selectors disable NTSC, Glitch, VCR and CRT. You can enable those stages again after choosing the camera. Use a capture width of 720 for NTSC MiniDV. Larger capture sizes increase processing cost and change the sensor sampling.
+Camera presets disable NTSC, Glitch, VCR and CRT. You can enable those stages again after choosing the camera. Use a capture width of 720 for NTSC MiniDV. Larger capture sizes increase processing cost and change the sensor sampling.
 
 On supported Apple silicon, both presets run bloom, CCD readout, grain, smear, tone mapping, denoising, sharpening, 4:1:1 sampling and the 8×8 transform codec in one Metal command buffer. The CPU handles optics, fields and viewfinder composition. Keyframing camera controls keeps the Metal codec active when data loss stays at zero throughout the timeline. The codec falls back to the CPU for electronic enlargement, nonstandard rasters, other block and chroma formats, bitrate fitting, predicted frames, damage, deblocking and extra generations. Setting `VX_CPU=1` also forces CPU capture for diagnostics. Core ML remains independently selectable.
 
 Playback and movie export read directly from the decoder on Apple silicon. With 720-wide Smooth downscaling, the movie exporter samples the 720×480 capture directly in Metal. It applies the original source pixel grid and area weights without writing a full-size intermediate. At higher source rates, a camera-only export can submit a held capture at multiple source timestamps. The sensor still reads intervening fields for the next exposure. The exporter renders every output separately when CRT, Glitch, NTSC or timeline animation is active.
 
 Cached clean MiniDV frames skip the camera and codec during playback. The depth cache has a 256 MiB cost target and a 96-entry limit. It checks dimensions and every input byte before reusing a prediction. Distinct inputs still run the model.
+
+To check camera switching on a detailed still or video, run the following with a visible desktop. It saves four viewport captures and verifies that both profiles differ from each other and from the clean image, then reproduces the first VX1000 frame exactly.
+
+```sh
+CRT_SOURCE="/path/to/clip.mov" CRT_VX_SWITCH_CHECK="$(mktemp -d)" build/NTSCRT.app/Contents/MacOS/NTSCRT
+```
 
 ### Measuring the camera
 

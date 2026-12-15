@@ -153,6 +153,7 @@ struct ContentView: View {
                 || env["CRT_FEEDBACK_PRESET_CHECK"] != nil
                 || env["CRT_FIELD_FOCUS_CHECK"] != nil || env["CRT_PAD_E2E"] != nil
                 || env["CRT_VIDEO_PNG_CHECK"] != nil || env["CRT_VIEWPORT_CHECK"] != nil
+                || env["CRT_VX_SWITCH_CHECK"] != nil
                 || env["CRT_DIGITAL_CHECK"] != nil || env["CRT_PRESET_CYCLE"] != nil || env["CRT_EDIT_BENCH"] != nil || env["CRT_CHAIN_BENCH"] != nil else { return }
         var tries = 0
         while tries < 100 && !((state.sourceTexture != nil) && state.chain != nil) {
@@ -755,6 +756,43 @@ struct ContentView: View {
             print(failures == 0 ? "VIEWPORT-PASS" : "VIEWPORT-FAIL \(failures)")
             exit(failures == 0 ? 0 : 1)
         }
+        // Compare the actual paused Metal viewport after switching the body
+        // picker and the preset buttons, without seeking or starting playback.
+        if let dir = env["CRT_VX_SWITCH_CHECK"] {
+            state.animatePreview = false
+            let folder = URL(fileURLWithPath: dir)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            func viewport(_ name: String) async -> Data {
+                let url = folder.appendingPathComponent(name + ".png")
+                let ok = await withCheckedContinuation { c in
+                    state.exportViewport(to: url) { c.resume(returning: $0) }
+                }
+                guard ok, let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let data = CGImageSourceCreateImageAtIndex(src, 0, nil)?.dataProvider?.data
+                else { print("VX FAIL viewport", name); exit(1) }
+                return data as Data
+            }
+            state.compareEnabled = true
+            state.downscaleMethod = .nearest
+            state.selectCameraBody(1)
+            guard state.digitalEnabled, state.digitalFormat?.id == "vx1000",
+                  !state.compareEnabled, !state.ntscEnabled, !state.shaderEnabled,
+                  !state.glitchStageActive, state.downscaleMethod == .area else { exit(1) }
+            let first = await viewport("vx1000")
+            state.selectCameraBody(2)
+            guard state.digitalFormat?.id == "vx2000" else { exit(1) }
+            let second = await viewport("vx2000")
+            state.setDigitalEnabled(false)
+            let clean = await viewport("clean")
+            state.selectDigitalPreset(DigitalFormat.byID["vx1000"]!)
+            let again = await viewport("vx1000-again")
+            guard first != second, first != clean, second != clean, first == again else {
+                print("VX FAIL camera switch"); exit(1)
+            }
+            print("VX PASS distinct camera and clean previews, repeatable VX1000")
+            exit(0)
+        }
+
         // CRT_DIGITAL_CHECK=<dir> (with CRT_SOURCE=<clip of 100+ frames>,
         // ideally with motion and a cut): the Digital video stage across
         // its paths. The pre-render producer (the playback path: every

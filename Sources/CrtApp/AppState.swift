@@ -645,6 +645,7 @@ final class AppState {
     /// (queued playback frames, the frame cache) — they re-render.
     private func cropChanged() {
         guard !batchingCrop else { return }
+        resetDigitalPreview()
         noteChainInputEdited()          // first, so a restarted pipeline starts fresh
         if let still = uncroppedStill {
             sourceTexture = croppedStill(still)
@@ -853,14 +854,23 @@ final class AppState {
     /// switching the stage on doesn't reset what's been chosen.
     @ObservationIgnored private var digitalFormatApplied = false
     /// The preview's codec (main thread). Playback and exports run their own.
-    @ObservationIgnored private(set) lazy var digitalStage: DigitalStage = {
+    @ObservationIgnored private(set) lazy var digitalStage: DigitalStage = makePreviewStage()
+    private func makePreviewStage() -> DigitalStage {
         let stage = DigitalStage()
         // Long re-runs from a keyframe (a knob turned on a paused clip, a
         // jump) happen off the main thread; redraw when done.
         stage.rerunsInBackground = true
         stage.onSettled = { [weak self] in self?.markChainDirty() }
         return stage
-    }()
+    }
+
+    // A paused renderer can reuse a capture by index, geometry and settings.
+    // None of these identify the source pixels or crop.
+    private func resetDigitalPreview() {
+        digitalStage = makePreviewStage()
+        digitalClipFrames = nil
+    }
+
     /// A clip's earlier frames for the preview's re-runs.
     @ObservationIgnored private var digitalClipFrames: (key: String, frames: DigitalClipFrames)?
 
@@ -979,12 +989,23 @@ final class AppState {
         noteChainInputEdited()
     }
 
-    /// Both camera entry points should load the same clean MiniDV chain.
+    /// UI camera choices apply a whole profile. Raw CLI and timeline values
+    /// still edit just one parameter.
+    func selectCameraBody(_ index: Int) {
+        guard index != 0 else { setDigitalValue("vx_body", 0); return }
+        guard let format = DigitalFormat.all.first(where: { $0.values["vx_body"] == Double(index) }) else { return }
+        selectDigitalPreset(format)
+    }
+
+    /// All camera entry points load the same clean MiniDV chain.
     /// Importing saved looks and CLI edits still preserve explicit effects.
     func selectDigitalPreset(_ format: DigitalFormat) {
         applyDigitalFormat(format)
         setDigitalEnabled(true)
         if format.id == "vx1000" || format.id == "vx2000" {
+            resetDigitalPreview()
+            compareEnabled = false
+            downscaleMethod = .area
             ntscEnabled = false
             shaderEnabled = false
             glitchEnabled = false
@@ -2026,6 +2047,7 @@ final class AppState {
     private func reloadSource() async {
         stopPlayback()
         stopPrerender()
+        resetDigitalPreview()
         sourceTexture = nil
         uncroppedStill = nil
         // Nothing baked for the previous source may survive into the new
