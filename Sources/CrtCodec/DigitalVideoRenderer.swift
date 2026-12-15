@@ -89,6 +89,7 @@ public final class DigitalVideoRenderer {
     private var stream: StreamKey?
     private var state: CodecState?
     private var lastCapture: Int?
+    private var usedMetalDV = false
     private var lastSettings: DigitalSettings?
     /// The settings every step since the last fresh start ran under (nil
     /// once they changed mid-run, which makes the run unfit to checkpoint).
@@ -196,6 +197,10 @@ public final class DigitalVideoRenderer {
         let c = timing.capture(ofFrame: n)
         let now = settingsFor(capture: c)
         lastRunLength = 0
+        if usedMetalDV && now["data_loss"] > 0 {
+            // The first damaged frame needs a reconstructed reference.
+            state = nil
+        }
 
         // What the sensor reads of the current frame, scaled once, and the
         // capture made of it. An interlaced camera's frame is two fields a
@@ -383,7 +388,7 @@ public final class DigitalVideoRenderer {
             let now = settingsFor(c)
             let held = now["data_loss"] > 0 && Int(now["loss_pattern"].rounded()) != 0
             let clean = (c / DigitalCodec.tapeRefresh) * DigitalCodec.tapeRefresh
-            start = max(0, (held ? min(c, clean) : c) - 1)
+            start = history == nil && now.independentVX ? c : max(0, (held ? min(c, clean) : c) - 1)
         } else {
             var b = (c / g) * g
             while b > 0 {
@@ -435,7 +440,21 @@ public final class DigitalVideoRenderer {
             guard camera.shutter < 60 else { return nil }
             return camera.integration(timing.frame(ofCapture:k), fps:timing.sourceFPS).upperBound
         } ?? k
-        let sensor = vx?.sensor(source,w:geometry.width,h:geometry.height,frame:readout)
+        let direct = geometry.width == 720 && geometry.height == 480 && timing.intraOnly
+            && vx?.digitalZoom == 1 && VXMetal.supportsDV(settings)
+            && history == nil
+        let sensor = vx?.sensor(source,w:geometry.width,h:geometry.height,frame:readout,encodeDV:direct)
+        usedMetalDV = sensor?.coded == true
+        if usedMetalDV, let sensor {
+            lastRunLength += 1
+            lastCapture = k
+            shown = sensor.pixels
+            vx?.display(&shown,geometry.width,geometry.height,time:Double(k)/timing.captureFPS,db:sensor.db)
+            shownSize = (geometry.width,geometry.height)
+            state?.encoder = nil
+            state?.decoder = nil
+            return
+        }
         var electronics = settings
         if vx != nil { electronics.values["sensor_noise"] = 0 }
         func electronicZoom(_ pixels: [UInt8]) -> [UInt8] {
@@ -523,6 +542,22 @@ public final class DigitalVideoRenderer {
         let cw = size.width, ch = size.height
         let oneChip = optics["sensor"] >= 0.5
         var out = [UInt8](repeating: 0, count: cw * ch * 4)
+        let aliasing = Float(optics["aliasing"])
+        if optics.vx && width == cw && height == ch && optics.sensor == .threeChips {
+            // At native size the three prism taps land on one pixel.
+            // The VX1000 preset adds 6% unsharp masking. This integer
+            // kernel folds that into one vectorized pass with edge extension.
+            if aliasing == 0.52 && cw >= 3 && ch >= 3 && optics["vx_depth"] < 0.5 {
+                let ok = out.withUnsafeMutableBytes { bytes -> Bool in
+                    var source = vImage_Buffer(data:base,height:UInt(height),width:UInt(width),rowBytes:rowBytes)
+                    var dest = vImage_Buffer(data:bytes.baseAddress!,height:UInt(height),width:UInt(width),rowBytes:cw*4)
+                    let kernel: [Int16] = [-1,-1,-1,-1,158,-1,-1,-1,-1]
+                    return vImageConvolve_ARGB8888(&source,&dest,nil,0,0,kernel,3,3,150,nil,
+                        vImage_Flags(kvImageEdgeExtend)) == kvImageNoError
+                }
+                if ok { return out }
+            }
+        }
         out.withUnsafeMutableBytes { dst in
             var srcBuf = vImage_Buffer(data: base, height: vImagePixelCount(height),
                                        width: vImagePixelCount(width), rowBytes: rowBytes)
@@ -536,7 +571,7 @@ public final class DigitalVideoRenderer {
                 vImageScale_ARGB8888(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageHighQualityResampling))
             }
         }
-        let aliasing = Float(optics["aliasing"])
+        if optics.vx && width == cw && height == ch && !oneChip && aliasing <= 0.5 { return out }
         if aliasing > 0 {
             let mix = min(1, aliasing * 2)
             let boost = max(0, aliasing * 2 - 1) * 1.5
@@ -1402,6 +1437,10 @@ public final class DigitalVideoRenderer {
                         into base: UnsafeMutableRawPointer, width: Int, height: Int, rowBytes: Int) {
         let cw = size.width, ch = size.height
         guard picture.count == cw * ch * 4 else { return }
+        if width == cw && height == ch && rowBytes == width*4 {
+            picture.withUnsafeBytes { base.copyMemory(from:$0.baseAddress!,byteCount:$0.count) }
+            return
+        }
         let xs = (0..<width).map { min(cw - 1, Int((Double($0) + 0.5) * Double(cw) / Double(width))) }
         picture.withUnsafeBufferPointer { pp in
             let src = UnsafeRawPointer(pp.baseAddress!).assumingMemoryBound(to: UInt32.self)

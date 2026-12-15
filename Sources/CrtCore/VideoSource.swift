@@ -18,6 +18,20 @@ public final class VideoSource {
     public let durationSeconds: Double
     public let frameRate: Float
     public let pixelSize: CGSize
+    private let rotation: UInt8?
+    public var needsSeekPlayback: Bool { rotation == nil }
+    var decodedSize: CGSize { rotation == nil ? pixelSize : displaySize }
+
+    /// vImage counts quarter turns counterclockwise. Translation is
+    /// normalized to the displayed bounding box like AVAssetImageGenerator.
+    static func quarterTurns(_ t: CGAffineTransform) -> UInt8? {
+        let basis = [t.a,t.b,t.c,t.d]
+        let rotations: [[CGFloat]] = [[1,0,0,1],[0,-1,1,0],[-1,0,0,-1],[0,1,-1,0]]
+        for (i,r) in rotations.enumerated() where zip(basis,r).allSatisfy({ abs($0-$1) < 0.00001 }) {
+            return UInt8(i)
+        }
+        return nil
+    }
     public let totalFrames: Int
     /// One frame's length in seconds: what a frame index is multiplied by
     /// to get its time, everywhere (see `time(ofFrame:)`).
@@ -64,6 +78,7 @@ public final class VideoSource {
         self.durationSeconds = CMTimeGetSeconds(duration)
         self.frameRate = fps > 0 ? fps : 30
         self.pixelSize = size
+        self.rotation = Self.quarterTurns(try await track.load(.preferredTransform))
         self.totalFrames = max(1, Int((self.durationSeconds * Double(self.frameRate)).rounded()))
         let length = Self.frameLength(minFrameDuration: minFrame, nominalRate: Double(self.frameRate),
                                       durationSeconds: self.durationSeconds, sampleSpan: Self.sampleSpan(of: track))
@@ -252,6 +267,7 @@ public final class VideoSource {
         /// the decoder's own buffers, zero-copy.
         let crop: SourceCrop?
         private let ring: CropRing?
+        private let turns: UInt8
         /// A reader started mid-clip stamps its first frame with the time it
         /// was started at (measured; the frame carries nothing saying how
         /// far in that is), not the frame's own: this is the frame's own.
@@ -262,14 +278,15 @@ public final class VideoSource {
 
         init(reader: AVAssetReader, output: AVAssetReaderTrackOutput,
              device: MTLDevice, textureCache: CVMetalTextureCache, crop: SourceCrop?,
-             firstFrameTime: CMTime? = nil) {
+             turns: UInt8 = 0, firstFrameTime: CMTime? = nil) {
             self.firstFrameTime = firstFrameTime
             self.reader = reader
             self.output = output
             self.device = device
             self.textureCache = textureCache
             self.crop = crop
-            self.ring = crop.map { _ in CropRing(device: device, depth: Self.cropDepth) }
+            self.turns = turns
+            self.ring = turns != 0 || crop != nil ? CropRing(device:device,depth:Self.cropDepth) : nil
             reader.startReading()
         }
 
@@ -302,6 +319,11 @@ public final class VideoSource {
             firstFrameTime = nil
             let w = CVPixelBufferGetWidth(pb)
             let h = CVPixelBufferGetHeight(pb)
+            if turns != 0, let ring {
+                guard let slot = ring.rotated(turns,crop:crop,from:pb) else { return nil }
+                return Frame(texture:slot.texture,presentationTime:pts,_retain:pb,
+                             cropped:(slot.buffer,slot.rowBytes))
+            }
             if let crop, let ring, crop.crops(width: w, height: h) {
                 guard let slot = ring.copy(crop, from: pb) else { return nil }
                 return Frame(texture: slot.texture, presentationTime: pts, _retain: pb,
@@ -321,9 +343,8 @@ public final class VideoSource {
         }
     }
 
-    /// True when frames need the track's rotation applied. The sequential
-    /// reader hands back raw pixel buffers, so anything non-identity has to
-    /// go through the (much slower) image-generator path to stay upright.
+    /// Whether the file has nonidentity orientation metadata. Standard
+    /// quarter turns are supported by the sequential reader.
     public var needsPreferredTransform: Bool {
         videoTrack.preferredTransform != .identity
     }
@@ -370,6 +391,6 @@ public final class VideoSource {
         reader.add(output)
         return SequentialReader(reader: reader, output: output,
                                 device: device, textureCache: textureCache, crop: crop,
-                                firstFrameTime: startFrame > 0 ? time(ofFrame: startFrame) : nil)
+                                turns: rotation ?? 0, firstFrameTime: startFrame > 0 ? time(ofFrame: startFrame) : nil)
     }
 }

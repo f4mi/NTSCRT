@@ -275,8 +275,8 @@ public final class Mp4Exporter {
         var frameIndex = 0
 
         // Guard against scanline banding at small output sizes (ScanlineGrid).
-        let chainInput = ScanlineGrid.chainInputSize(width: Int(source.pixelSize.width),
-                                                    height: Int(source.pixelSize.height),
+        let chainInput = ScanlineGrid.chainInputSize(width: Int(source.decodedSize.width),
+                                                    height: Int(source.decodedSize.height),
                                                     downscale: settings.downscale)
         // (Only the shader draws scanlines, so only it needs supersampling.)
         let supersample = settings.shaderEnabled
@@ -289,7 +289,7 @@ public final class Mp4Exporter {
                                shaderEnabled: settings.shaderEnabled, paramValues: paramValues,
                                chainInputSize: chainInput)
         }
-        let aspect = Double(source.pixelSize.width) / Double(max(1, source.pixelSize.height))
+        let aspect = Double(source.decodedSize.width) / Double(max(1, source.decodedSize.height))
 
         // Render target reused across frames (private).
         guard let target = makeRenderTarget(device: context.device,
@@ -375,10 +375,16 @@ public final class Mp4Exporter {
                                         downscale: frameDownscale, sourceFPS: Double(source.frameRate),
                                         earlier: clipFrames?.visitor))
                     }
-                    frameInput = try self.pipeline.prepareChainInput(
-                        source: scene, downscale: frameDownscale,
-                        ntsc: ntscStage, digital: digitalFrame, frameCount: passFrame + 1)
-                    frameDownscale = nil
+                    if ntscStage == nil, let (stage,input) = digitalFrame,
+                       let texture = stage.decoded(frame,input:input,device:self.context.device) {
+                        // ExportFrame encodes the same downscale into cb.
+                        frameInput = texture
+                    } else {
+                        frameInput = try self.pipeline.prepareChainInput(
+                            source: scene, downscale: frameDownscale,
+                            ntsc: ntscStage, digital: digitalFrame, frameCount: passFrame + 1)
+                        frameDownscale = nil
+                    }
                 }
                 let glitchFrame = zip(glitchRenderer, frameGlitch).map { pair in
                     GlitchFrame(renderer: pair.0, time: seconds, settings: pair.1)

@@ -14,6 +14,38 @@ public enum VXDepth {
     if #available(macOS 15, *) { return FileManager.default.fileExists(atPath: url.path) }
     return false
   }
+  // Scrubbing and changing post-sensor controls repeatedly ask for the
+  // same single-frame prediction. Check every pixel before reusing a map.
+  private final class Key: NSObject {
+    let pixels: [UInt8]
+    let w, h: Int
+    init(_ p: [UInt8], _ width: Int, _ height: Int) {
+      pixels = p
+      w = width
+      h = height
+    }
+    override var hash: Int {
+      var hash = Hasher()
+      hash.combine(w)
+      hash.combine(h)
+      for i in stride(from: 0, to: pixels.count, by: 4099) { hash.combine(pixels[i]) }
+      return hash.finalize()
+    }
+    override func isEqual(_ object: Any?) -> Bool {
+      guard let other = object as? Key else { return false }
+      return w == other.w && h == other.h && pixels == other.pixels
+    }
+  }
+  private final class Prediction {
+    let values: [Float]
+    init(_ map: [Float]) { values = map }
+  }
+  private static let maps: NSCache<Key, Prediction> = {
+    let cache = NSCache<Key, Prediction>()
+    cache.totalCostLimit = 256 << 20
+    cache.countLimit = 96
+    return cache
+  }()
   private static let lock = NSLock()
   private static let model: MLModel? = {
     guard installed else { return nil }
@@ -30,14 +62,23 @@ public enum VXDepth {
       guard let model else { return nil }
       lock.lock()
       defer { lock.unlock() }
+      let key = Key(pixels, w, h)
+      if let cached = maps.object(forKey: key) { return cached.values }
       do {
         let input = try MLMultiArray(shape: [1, 3, 384, 512], dataType: .float16)
         let a = input.dataPointer.assumingMemoryBound(to: Float16.self)
         let lut = (0...255).map { Float16($0) / 255 }
-        for y in 0..<384 {
-          for x in 0..<512 {
-            let i = 4 * ((y * h / 384) * w + x * w / 512)
-            for c in 0..<3 { a[c * 384 * 512 + y * 512 + x] = lut[Int(pixels[i + 2 - c])] }
+        pixels.withUnsafeBufferPointer { buffer in
+          let src = buffer.baseAddress!
+          DispatchQueue.concurrentPerform(iterations: 384) { y in
+            let base = src + 4 * (y * h / 384) * w
+            let dst = a + y * 512
+            for x in 0..<512 {
+              let i = 4 * (x * w / 512)
+              dst[x] = lut[Int(base[i + 2])]
+              dst[x + 384 * 512] = lut[Int(base[i + 1])]
+              dst[x + 768 * 512] = lut[Int(base[i])]
+            }
           }
         }
         let data = try MLDictionaryFeatureProvider(dictionary: ["frame": input])
@@ -50,13 +91,20 @@ public enum VXDepth {
         var map = [Float](repeating: 0, count: w * h)
         let half = depth.dataPointer.assumingMemoryBound(to: Float16.self)
         let single = depth.dataPointer.assumingMemoryBound(to: Float.self)
-        for y in 0..<h {
-          for x in 0..<w {
-            let j = y * 384 / h * row + x * 512 / w * step
-            let d = depth.dataType == .float16 ? Float(half[j]) : single[j]
-            map[y * w + x] = d.isFinite ? max(0, d) : 0
+        let isHalf = depth.dataType == .float16
+        let cols = (0..<w).map { $0 * 512 / w * step }
+        map.withUnsafeMutableBufferPointer { buffer in
+          let dst = buffer.baseAddress!
+          DispatchQueue.concurrentPerform(iterations: h) { y in
+            let start = y * 384 / h * row
+            for x in 0..<w {
+              let j = start + cols[x]
+              let d = isHalf ? Float(half[j]) : single[j]
+              dst[y * w + x] = d.isFinite ? max(0, d) : 0
+            }
           }
         }
+        maps.setObject(Prediction(map), forKey: key, cost: pixels.count + map.count * 4)
         return map
       } catch { NSLog("VX prediction failed: %@", error.localizedDescription) }
     #endif

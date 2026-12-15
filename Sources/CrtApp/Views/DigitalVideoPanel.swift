@@ -29,12 +29,7 @@ struct DigitalVideoPanel: View {
                     ForEach(["vx1000","vx2000"],id: \.self) { id in
                         Button(id.uppercased()) {
                             if let format = DigitalFormat.byID[id] {
-                                state.applyDigitalFormat(format)
-                                state.setDigitalEnabled(true)
-                                state.ntscEnabled = false
-                                state.shaderEnabled = false
-                                state.glitchEnabled = false
-                                state.vcrEnabled = false
+                                state.selectDigitalPreset(format)
                             }
                         }
                     }

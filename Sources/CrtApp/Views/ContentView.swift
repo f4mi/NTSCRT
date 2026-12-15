@@ -2505,16 +2505,14 @@ struct ContentView: View {
                     }
                 }
                 Divider()
-                // Starting points for the Digital video stage alone: they
-                // switch it on and set its controls and the Downscale width,
-                // leaving the rest of the look as it is.
+                // The VX presets start clean, like their panel buttons.
                 Section("Digital video") {
                     ForEach(DigitalFormat.all) { f in
-                        Button(f.name) {
-                            state.applyDigitalFormat(f)
-                            state.setDigitalEnabled(true)
+                        let camera = f.id == "vx1000" || f.id == "vx2000"
+                        Button(camera ? f.name + " · Camera only" : f.name) {
+                            state.selectDigitalPreset(f)
                         }
-                        .help(f.blurb)
+                        .help(camera ? f.blurb + " Turns off NTSC, Glitch, VCR and CRT." : f.blurb)
                     }
                 }
             } label: {

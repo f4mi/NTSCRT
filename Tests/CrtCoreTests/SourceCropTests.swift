@@ -303,3 +303,47 @@ final class SourceCropTests: XCTestCase {
         XCTAssertEqual(try hue(of: image, 0.6, 0.75), .green)
     }
 }
+
+extension SourceCropTests {
+    func testQuarterTurnsCropInDisplayCoordinates() throws {
+        let w = 12, h = 8
+        var pb: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, nil, &pb), kCVReturnSuccess)
+        let buffer = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let src = try XCTUnwrap(CVPixelBufferGetBaseAddress(buffer))
+        for y in 0..<h {
+            for x in 0..<w {
+                src.storeBytes(of: UInt32(y*w+x), toByteOffset: y*CVPixelBufferGetBytesPerRow(buffer)+4*x, as: UInt32.self)
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        let ring = CropRing(device: context.device, depth: 2)
+        XCTAssertNil(VideoSource.quarterTurns(.init(scaleX:-1,y:1)))
+        XCTAssertEqual(VideoSource.quarterTurns(.identity), 0)
+        for turn: UInt8 in 1...3 {
+            let angle = -CGFloat(turn) * .pi / 2
+            XCTAssertEqual(VideoSource.quarterTurns(.init(rotationAngle:angle)), turn)
+            let dw = turn == 2 ? w : h, dh = turn == 2 ? h : w
+            for crop in [nil, SourceCrop(ratio: .square, x: 0.15, y: 1, scale: 1.4)] {
+                let out = try XCTUnwrap(ring.rotated(turn, crop:crop, from:buffer))
+                let r = crop?.rect(width:dw,height:dh) ?? (x:0,y:0,width:dw,height:dh)
+                XCTAssertEqual(out.texture.width, r.width)
+                XCTAssertEqual(out.texture.height, r.height)
+                for y in 0..<r.height {
+                    for x in 0..<r.width {
+                        let i = x+r.x, j = y+r.y
+                        let expected: Int
+                        switch turn {
+                        case 1: expected = i*w+w-1-j
+                        case 2: expected = (h-1-j)*w+w-1-i
+                        default: expected = (h-1-i)*w+j
+                        }
+                        let value = out.buffer.contents().load(fromByteOffset: y*out.rowBytes+4*x, as: UInt32.self)
+                        XCTAssertEqual(Int(value),expected)
+                    }
+                }
+            }
+        }
+    }
+}

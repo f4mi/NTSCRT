@@ -24,8 +24,12 @@ final class VXMetal {
     self.queue = queue
     let options = MTLCompileOptions()
     if #available(macOS 15, *) { options.mathMode = .safe } else { options.fastMathEnabled = false }
-    let library = try queue.device.makeLibrary(source: Self.source, options: options)
-    stages = try ["extractLight", "spread", "readCCD"].map { name in
+    let library = try queue.device.makeLibrary(
+      source: Self.source + Self.dvSource, options: options)
+    stages = try [
+      "extractLight", "spread", "readCCD", "meterDV", "applyDV", "filterDV", "detailDV",
+      "gradientDV", "quantDV", "blockDV", "outputDV", "columnDV", "exposureDV",
+    ].map { name in
       guard let kernel = library.makeFunction(name: name) else {
         throw CocoaError(.coderInvalidValue)
       }
@@ -43,8 +47,9 @@ final class VXMetal {
 
   func process(
     _ raw: [UInt8], _ w: Int, _ h: Int, _ frame: Int, _ depth: [Float]?,
-    _ controls: Controls
+    _ controls: Controls, dv: DigitalSettings? = nil
   ) -> [UInt8]? {
+    if dv != nil && (w != 720 || h != 480) { return nil }
     let n = w * h
     guard n > 0, n <= 4096 * 2160, raw.count == n * 4, depth == nil || depth?.count == n else {
       return nil
@@ -91,6 +96,7 @@ final class VXMetal {
       for pass in 0..<4 { run(1, pass) }
     }
     run(2, 0)
+    if let dv { Self.encodeDV(encoder, stages, dv, controls.db) }
     encoder.endEncoding()
     command.commit()
     command.waitUntilCompleted()

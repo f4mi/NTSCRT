@@ -1,6 +1,7 @@
 import Foundation
 import Metal
 import CoreVideo
+import Accelerate
 
 /// A crop of the source picture to an aspect ratio, before anything else in
 /// the chain sees it. At `scale` 1 it keeps as much of the picture as the
@@ -162,6 +163,30 @@ final class CropRing {
     init(device: MTLDevice, depth: Int) {
         self.device = device
         self.depth = max(2, depth)
+    }
+
+    /// Select the source rectangle in decoder coordinates, then rotate
+    /// only that rectangle into the same ring used by ordinary crops.
+    func rotated(_ turns: UInt8, crop: SourceCrop?, from pixelBuffer: CVPixelBuffer) -> Slot? {
+        let w = CVPixelBufferGetWidth(pixelBuffer), h = CVPixelBufferGetHeight(pixelBuffer)
+        let dw = turns == 2 ? w : h, dh = turns == 2 ? h : w
+        let r = crop?.rect(width: dw, height: dh) ?? (x: 0, y: 0, width: dw, height: dh)
+        let x, y, sw, sh: Int
+        switch turns {
+        case 1: (x,y,sw,sh) = (w-r.y-r.height,r.x,r.height,r.width)
+        case 2: (x,y,sw,sh) = (w-r.x-r.width,h-r.y-r.height,r.width,r.height)
+        case 3: (x,y,sw,sh) = (r.y,h-r.x-r.width,r.height,r.width)
+        default: return nil
+        }
+        guard CVPixelBufferLockBaseAddress(pixelBuffer,.readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer,.readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer),
+              let slot = slot(width:r.width,height:r.height) else { return nil }
+        let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        var src = vImage_Buffer(data:base+y*stride+4*x,height:UInt(sh),width:UInt(sw),rowBytes:stride)
+        var dst = vImage_Buffer(data:slot.buffer.contents(),height:UInt(r.height),width:UInt(r.width),rowBytes:slot.rowBytes)
+        let status = vImageRotate90_ARGB8888(&src,&dst,turns,[0,0,0,255],vImage_Flags(kvImageNoFlags))
+        return status == kvImageNoError ? slot : nil
     }
 
     /// The crop of `pixelBuffer`, or nil if it couldn't be copied.

@@ -79,6 +79,35 @@ public struct DigitalExport {
 public final class DigitalStage {
     public private(set) var renderer = DigitalVideoRenderer()
     private var roundTrip: MTLTexture?
+    private var decodedOutput: (MTLBuffer, MTLTexture, Int)?
+
+    /// The movie decoder already supplies locked BGRA. Write directly to a
+    /// buffer-backed texture for the next export pass. The caller waits for
+    /// that pass before the next frame can reuse the buffer.
+    func decoded(_ frame: VideoSource.SequentialReader.Frame, input: DigitalFrameInput,
+                 device: MTLDevice) -> MTLTexture? {
+        guard device.hasUnifiedMemory, input.settings["vx_body"] >= 0.5 else { return nil }
+        let w = frame.texture.width, h = frame.texture.height
+        if decodedOutput?.1.width != w || decodedOutput?.1.height != h {
+            let stride = (w * 4 + 255) & ~255
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,
+                width:w, height:h, mipmapped:false)
+            d.usage = .shaderRead
+            d.storageMode = .shared
+            guard let buffer = device.makeBuffer(length:stride*h,options:.storageModeShared),
+                  let texture = buffer.makeTexture(descriptor:d,offset:0,bytesPerRow:stride) else { return nil }
+            decodedOutput = (buffer,texture,stride)
+        }
+        guard let (buffer,texture,stride) = decodedOutput else { return nil }
+        return frame.withPixels { source, width, height, sourceStride in
+            renderer.processSource(frame:input.frameIndex,source:source,width:width,height:height,
+                sourceStride:sourceStride,destination:buffer.contents(),rowBytes:stride,
+                captureSize:input.captureSize,sourceFPS:input.sourceFPS,settings:input.settings,
+                history:input.history,earlier:input.earlier)
+            return texture
+        }
+    }
+
     private var cleanBytes: [UInt8] = []
     private var cleanVersion: Int?
     private var bytes: [UInt8] = []

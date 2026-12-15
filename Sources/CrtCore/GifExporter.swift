@@ -161,8 +161,8 @@ public final class GifExporter {
                               paramValues: paramValues, ntscSettingsJSON: ntscSettingsJSON,
                               frameCount: outFrames,
                               chainInputSize: Self.chainInputSize(
-                                  width: Int(source.pixelSize.width),
-                                  height: Int(source.pixelSize.height),
+                                  width: Int(source.decodedSize.width),
+                                  height: Int(source.decodedSize.height),
                                   downscale: settings.downscale))
         let reader = try source.makeSequentialReader(crop: settings.crop)
         ctx.clipFrames = settings.digital.map { _ in DigitalClipFrames(source: source, crop: settings.crop) }

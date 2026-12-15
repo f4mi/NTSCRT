@@ -1,6 +1,6 @@
 # NTSCRT VX for macOS
 
-Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000**. These buttons turn off the analog stages and set a 720-pixel capture width. The toolbar presets retain the rest of your chain. Choose a 4:3 crop to fill a standard NTSC screen. Start with a progressive 59.94 fps source for motion. A lower-rate source cannot recover missing moments.
+Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000**. These buttons turn off the analog stages and set a 720-pixel capture width. The toolbar’s **Camera only** presets do the same. Saved looks keep their original effects. Choose a 4:3 crop to fill a standard NTSC screen. Start with a progressive 59.94 fps source for motion. A lower-rate source cannot recover missing moments.
 
 * **Viewfinder** defaults to Clean, like a tape transfer. REC, STBY and Playback burn text into the render. Zebra also prints if selected. The counter uses clip time. Battery and tape are simulated. The audio readout does not change the sound.
 * **Power zoom** starts at Fixed. Choose Push in, set Zoom position to 35%, then vary pressure and start time. The motor accelerates and brakes on a logarithmic zoom path. Choose **VX1000E take** to replay a measured move with only the start time adjustable. Cropping a source cannot recover lens detail beyond the source resolution.
@@ -10,26 +10,48 @@ Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000
 
 ## Playback performance
 
-The VX buttons in **Digital video** disable the analog effects. A toolbar camera preset can leave those stages running. Use a capture width of 720 for NTSC MiniDV. Larger capture sizes increase processing cost and change the sensor sampling.
+Both camera selectors disable NTSC, Glitch, VCR and CRT. You can enable those stages again after choosing the camera. Use a capture width of 720 for NTSC MiniDV. Larger capture sizes increase processing cost and change the sensor sampling.
 
-On supported Apple silicon, Metal runs the two bloom scales, depth weighting, readout, grain and camera effects in one command buffer. Memory is reused across frames. The CPU still handles the field history, optics, picture adjustments and DV codec. The blur filters use parallel SIMD. Playback reads directly from the decoder and keeps recent fields for the next capture. Core ML runs once per depth-guided camera capture. The renderer falls back to CPU readout if Metal is unavailable. For diagnostics, launch with `VX_CPU=1` to force that fallback while retaining the selected Core ML setting.
+On supported Apple silicon, both presets run bloom, CCD readout, grain, smear, tone mapping, denoising, sharpening, 4:1:1 sampling and the 8×8 transform codec in one Metal command buffer. The CPU handles optics, fields and viewfinder composition. The codec falls back to the CPU for keyframed settings, electronic enlargement, nonstandard rasters, other block and chroma formats, bitrate fitting, predicted frames, damage, deblocking and extra generations. Setting `VX_CPU=1` also forces CPU capture for diagnostics. Core ML remains independently selectable.
 
-On an M5 Max, the following four-second runs used the app's displayed-frame counter with the frame cache off, NTSC off and the same source before and after the change. The baseline was `2a5aabf`. The benchmark launched the app executable directly, which can affect macOS timer scheduling. Rates include startup and vary with media and system load.
+Playback and movie export read directly from the decoder on Apple silicon. Cached clean MiniDV frames skip the camera and codec during playback. The depth cache has a 256 MiB cost target and a 96-entry limit. It checks dimensions and every input byte before reusing a prediction. Distinct inputs still run the model.
 
-| Input and camera | Bloom | Previous displayed fps | Accelerated displayed fps |
+### Measuring the camera
+
+Run `scripts/vx-bench.sh input.mov 4fef65e` and `scripts/vx-bench.sh input.mov` from the repository to compare the previous Metal CCD build and the current code. The script uses Swift and FFmpeg. Set `VX_DEPTH_MODEL` to the compiled research model for the additional depth timings. The benchmark takes up to 144 frames at 30 fps, predecodes to 720×480 BGRA, warms up for 12 frames, and times the complete digital stage. This isolates the camera and DV codec from media I/O, scaling to display resolution and display refresh. The repeat case feeds one image through the camera with changing readout noise.
+
+The M5 Max measured the following means across 132 timed frames from the same 144-frame input. Timings depend on processor clocks and load. The depth video test allows identical inputs to use the cache. New scenes still require inference.
+
+| Camera and input | Previous ms/frame | Current ms/frame | Speedup |
+|---|---:|---:|---:|
+| VX1000, optical video | 6.465 | 0.843 | 7.7× |
+| VX2000, optical video | 6.087 | 0.662 | 9.2× |
+| VX1000, depth video | 12.896 | 5.713 | 2.3× |
+| VX2000, depth video | 12.455 | 5.123 | 2.4× |
+| VX1000, repeated depth input | 12.905 | 1.619 | 8.0× |
+| VX2000, repeated depth input | 12.689 | 1.192 | 10.6× |
+
+### Playback and export
+
+On the M5 Max, ten-second playback tests used a 3840×2160 HEVC source at 59.94 fps with the VX2000 profile, REC overlay, 15% zoom position, analog stages off and the playback frame cache disabled. The rotated test uses the same clip with a 90° track transform. The sequential decoder now handles standard quarter turns and crops in display coordinates. Other transforms retain the image-generator playback path.
+
+| Source | Bloom | Previous fps | Updated fps |
 |---|---|---:|---:|
-| 1440×1080 H.264, 30 fps, VX1000 | Optical | 25.5 | 29.2 |
-| Same | Depth Pro 2 | 15.2 | 28.5 |
-| 3840×2160 HEVC hvc1, 59.94 fps, VX2000, REC and 15% zoom position | Optical | 26.8 | 55.0 |
-| Same | Depth Pro 2 | 20.2 | 43.8 |
+| Landscape | Optical | 56.1 | 56.1 |
+| Landscape | Depth | 56.0 | 56.6 |
+| Rotated | Optical | 30.7 | 55.0 |
+| Rotated | Depth | 28.3 | 55.8 |
 
-A display refresh can repeat a 29.97 fps camera capture on a 59.94 fps timeline. These numbers count displayed source frames. A 144-frame 720-wide ProRes render of the VX1000 test took 1.5 s with optical bloom and 2.5 s with depth, down from 6.8 s and 10.6 s. FFmpeg measured 92.1 and 91.3 dB average PSNR against the respective old renders. GPU and CPU floating-point rounding can differ.
+These direct launches include startup and macOS display scheduling. The player counts source ticks presented to the preview. The camera captures 29.97 distinct pictures per second on this timeline. When a tick holds the previous capture, the clean preview can reuse its drawable while advancing the playhead and audio. Effects and comparison views that can change between ticks continue to draw. The app can display fewer frames with other effects active. An earlier test with Glitch and VCR still enabled ran at about 45–49 fps.
 
-To measure your own clip from a release build, run this in the repository with the display awake. Change `vx_depth` to 1 for research use with the model installed.
+A 144-frame 1440×1080 H.264 source at 30 fps rendered to 720-wide ProRes with VX1000 in 0.5 seconds with optical bloom and 1.4 seconds with depth, down from 1.5 and 2.5 seconds. These are single runs reported by the app to tenths of a second. Against the old exports, FFmpeg measured 86.1 and 86.8 dB average PSNR. GPU reductions, convolution and codec rounding can change individual pixels.
+
+To measure your own clip from a release build, save a clean VX look, then run this in the repository with the display awake. The saved look is important because the digital override alone retains the startup VCR and Glitch effects. Change `vx_depth` to 1 for research use with the model installed.
 
 ```sh
-CRT_SOURCE="/absolute/path/to/clip.mov" CRT_DIGITAL="vx2000,vx_osd=1,vx_zoom=0.15,vx_depth=0" \
-CRT_NTSC_OFF=1 CRT_FRAME_CACHE_OFF=1 CRT_PLAY_BENCH=4 CRT_PERF_LOG=1 \
+CRT_LOOK="/absolute/path/to/clean.json" CRT_SOURCE="/absolute/path/to/clip.mov" \
+CRT_DIGITAL="vx2000,vx_osd=1,vx_zoom=0.15,vx_depth=0" \
+CRT_NTSC_OFF=1 CRT_FRAME_CACHE_OFF=1 CRT_PLAY_BENCH=10 CRT_PERF_LOG=1 \
 build/NTSCRT.app/Contents/MacOS/NTSCRT
 ```
 

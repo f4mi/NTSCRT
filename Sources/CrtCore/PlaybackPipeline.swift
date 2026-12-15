@@ -329,7 +329,11 @@ public final class PlaybackPipeline {
                 let snap = config.snapshot()
                 let cached = snap.isCached?(frameIndex, snap.generation) ?? false
                 var digitalSlot: PoolSlot?
-                if let digital = snap.digital {
+                // A cache hit for independent MiniDV pictures needs no
+                // sensor, model inference or codec advance. A subsequent
+                // miss can fetch the earlier field from the clip.
+                if let digital = snap.digital,
+                   !(cached && digital.history == nil && digital.settings.independentVX) {
                     frame.withPixels { base, w, h, rb in
                         let slot = hopeless || cached ? nil : nextSlot(width:w, height:h)
                         let input = digital.input(frame:frameIndex, width:w, height:h, earlier:clipFrames.visitor)

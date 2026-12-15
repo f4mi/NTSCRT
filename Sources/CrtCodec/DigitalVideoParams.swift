@@ -304,6 +304,11 @@ public struct DigitalSettings: Equatable, Hashable, Sendable {
         values[id] ?? DigitalParam.byID[id]?.defaultValue ?? 0
     }
 
+    /// A clean DV capture can be reconstructed from source fields alone.
+    package var independentVX: Bool {
+        vx && codec == .dct && self["keyframe_interval"] <= 0 && self["data_loss"] == 0
+    }
+
     public var codec: DigitalCodecKind {
         DigitalCodecKind(rawValue: Int(self["codec"].rounded())) ?? .dct
     }

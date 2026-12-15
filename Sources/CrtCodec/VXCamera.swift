@@ -187,8 +187,11 @@ extension VXCamera {
   /// Effective full well and read floor are tuning estimates, not factory measurements.
   /// Model shot variance in electrons, before gamma. Pixel response, column offsets
   /// and sparse defects stay put while read noise and line pedestal vary over time.
-  func sensor(_ raw: [UInt8], w: Int, h: Int, frame: Int, metal: VXMetal? = VXMetal.shared) -> (
-    pixels: [UInt8], db: Float, boost: Float
+  func sensor(
+    _ raw: [UInt8], w: Int, h: Int, frame: Int, metal: VXMetal? = VXMetal.shared,
+    encodeDV: Bool = false
+  ) -> (
+    pixels: [UInt8], db: Float, boost: Float, coded: Bool
   ) {
     let median = DigitalVideoRenderer.medianLuma(raw, width: w, height: h)
     let db = dB(median)
@@ -223,8 +226,8 @@ extension VXCamera {
         amount: amount, amp: amp, chroma: chromaFloor, limit: shadowLimit, wb: wb, fade: fade,
         mono: mono, db: db, bloom: strength, full: full, effect: UInt32(effect),
         guided: depth == nil ? 0 : 1)
-      if let output = metal.process(raw, w, h, frame, depth, controls) {
-        return (output, db, boost)
+      if let output = metal.process(raw, w, h, frame, depth, controls, dv: encodeDV ? s : nil) {
+        return (output, db, boost, encodeDV)
       }
     }
     let halo = bloom(raw, w, h, gain: boost)
@@ -333,6 +336,6 @@ extension VXCamera {
         }
       }
     }
-    return (out, db, boost)
+    return (out, db, boost, false)
   }
 }

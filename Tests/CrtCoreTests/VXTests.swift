@@ -424,3 +424,55 @@ extension VXTests {
     }
   }
 }
+
+extension VXTests {
+  func testMetalDVMatchesFullReference() throws {
+    guard let metal = VXMetal.shared else { throw XCTSkip("Requires VX Metal support") }
+    let w = 720
+    let h = 480
+    let geometry = CodecGeometry(width: w, height: h, chroma: .quarterWide)
+    var raw = [UInt8](repeating: 255, count: w * h * 4)
+    for y in 0..<h {
+      for x in 0..<w {
+        let i = 4 * (y * w + x)
+        for c in 0..<3 {
+          raw[i + c] = UInt8(truncatingIfNeeded: x / 3 + y * (c + 1) / 8 + (x / 37 % 2) * 31)
+        }
+      }
+    }
+    for id in 1...2 {
+      for gain in [2.0, 8.0] {
+        let camera = body(id, ["vx_gain": gain, "vx_effect": gain == 8 ? 2 : 0])
+        let s = camera.s
+        XCTAssertTrue(VXMetal.supportsDV(s))
+        let output = camera.sensor(raw, w: w, h: h, frame: 5, metal: metal, encodeDV: true)
+        XCTAssertTrue(output.coded)
+        let sensor = camera.sensor(raw, w: w, h: h, frame: 5, metal: metal)
+        var electronics = s
+        electronics.values["sensor_noise"] = 0
+        let picture = DigitalVideoRenderer.capture(
+          sensor.pixels, geometry: geometry, settings: electronics, index: 5,
+          vxGain: sensor.db, scene: raw, boost: sensor.boost)
+        let frame = DigitalCodec.FrameSettings(
+          quality: s["quality"], fixedBitrate: s["fixed_bitrate"], dataLoss: 0)
+        let result = DigitalCodec.step(
+          CodecState(geometry: geometry), source: picture, kind: .intraOnly, index: 5,
+          settings: frame)
+        let expected = DigitalVideoRenderer.present(
+          result.picture, geometry: geometry, settings: s, step: result.step)
+        var sum = 0
+        for i in expected.indices { sum += abs(Int(output.pixels[i]) - Int(expected[i])) }
+        XCTAssertLessThan(Double(sum) / Double(w * h * 3), 0.05)
+      }
+    }
+  }
+
+  func testMetalDVEligibility() {
+    for (key, value) in [
+      "data_loss": 0.2, "keyframe_interval": 1, "generations": 1, "bitrate_limit": 1,
+      "chroma": 1, "chroma_upsampling": 0, "block_size": 2, "deblocking": 0.25,
+    ] {
+      XCTAssertFalse(VXMetal.supportsDV(body(1, [key: value]).s), key)
+    }
+  }
+}

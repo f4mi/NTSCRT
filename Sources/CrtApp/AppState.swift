@@ -222,10 +222,9 @@ final class AppState {
             options: [.userInitiated, .latencyCritical],
             reason: "video playback")
 
-        // Rotated tracks still go through the image generator (only it
-        // applies preferredTransform); CRT_FORCE_SEEK_DECODE keeps the old
-        // path reachable for A/B measurement.
-        if source.needsPreferredTransform || Self.forceSeekDecode {
+        // Unusual transforms still use the image generator. Standard
+        // rotations follow the sequential playback path.
+        if source.needsSeekPlayback || Self.forceSeekDecode {
             playbackTask = legacyPlaybackTask(source: source)
             return
         }
@@ -314,7 +313,24 @@ final class AppState {
         playbackDropped += dropped
         guard let out else { return }
 
-        if let prev = pipelineOutput, out.frameIndex < prev.frameIndex { playbackLoops += 1 }
+        // On a field-rate source the VX camera holds each woven picture
+        // for two ticks. Keep the original and audio advancing, and leave
+        // the existing drawable alone when no visible stage could change.
+        var holdPicture = false
+        if let prev = pipelineOutput {
+            if out.frameIndex < prev.frameIndex { playbackLoops += 1 }
+            if out.frameIndex > prev.frameIndex, prev.generation == out.generation,
+               digitalEnabled, !ntscEnabled, !compareEnabled, !shaderEnabled,
+               !glitchStageActive, (!timelineEnabled || timelineKeys.isEmpty),
+               compositeDumpRequest == nil, digitalValues["vx_body", default: 0] > 0 {
+                let timing = DigitalTiming(sourceFPS:digitalSourceFPS, settings:digitalSettings)
+                holdPicture = timing.capture(ofFrame:prev.frameIndex) == timing.capture(ofFrame:out.frameIndex)
+                if holdPicture, !Self.frameCacheOff,
+                   let saved = chainInputCache.lookup(frame:prev.frameIndex,stamp:currentCacheStamp) {
+                    cacheChainInput(saved,forFrame:out.frameIndex)
+                }
+            }
+        }
         pipelineOutput = out
         suppressFrameReload = true
         currentFrameIndex = out.frameIndex
@@ -335,7 +351,7 @@ final class AppState {
         // main-thread; NTSC is already baked).
         applyTimeline(atFrame: out.frameIndex)
         tickFrame()
-        markChainDirty()
+        if !holdPicture { markChainDirty() }
         playbackDisplayed += 1
         videoAudio?.frameShown(mediaTime: out.mediaTime)
 
@@ -465,7 +481,7 @@ final class AppState {
         stopPrerender()
         guard !Self.frameCacheOff, let vs = videoSource, bakesChainInput,
               !videoPlaying, !exportInProgress,
-              !(vs.needsPreferredTransform || Self.forceSeekDecode) else { return }
+              !(vs.needsSeekPlayback || Self.forceSeekDecode) else { return }
         let total = max(1, vs.totalFrames)
         guard chainInputCache.count(matching: currentCacheStamp) < total else {
             updateCachedRanges(force: true)
@@ -954,6 +970,19 @@ final class AppState {
         autoKeyIfParked()
         markChainDirty()
         noteChainInputEdited()
+    }
+
+    /// Both camera entry points should load the same clean MiniDV chain.
+    /// Importing saved looks and CLI edits still preserve explicit effects.
+    func selectDigitalPreset(_ format: DigitalFormat) {
+        applyDigitalFormat(format)
+        setDigitalEnabled(true)
+        if format.id == "vx1000" || format.id == "vx2000" {
+            ntscEnabled = false
+            shaderEnabled = false
+            glitchEnabled = false
+            vcrEnabled = false
+        }
     }
 
     /// The format the current settings and resolution are, if any.

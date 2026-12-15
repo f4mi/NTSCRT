@@ -79,7 +79,7 @@ enum VXZoom {
           let left = column(u.a)
           let value = left + (column(u.b) - left) * u.fraction
           dest.storeBytes(
-            of: SIMD4<UInt8>(value.rounded(.toNearestOrAwayFromZero)),
+            of: SIMD4<UInt8>(truncatingIfNeeded: SIMD4<Int32>(value.rounded(.toNearestOrAwayFromZero))),
             toByteOffset: (y * w + x) * 4,
             as: SIMD4<UInt8>.self)
         }
