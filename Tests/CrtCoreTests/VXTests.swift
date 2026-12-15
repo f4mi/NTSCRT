@@ -332,3 +332,95 @@ extension VXTests {
       [1, 2, 3, 4])
   }
 }
+
+extension VXTests {
+  func testMetalReadoutMatchesReference() throws {
+    guard let metal = VXMetal.shared else { throw XCTSkip("Requires VX Metal support") }
+    let w = 321
+    let h = 137
+    var raw = [UInt8](repeating: 255, count: w * h * 4)
+    for i in 0..<w * h {
+      for c in 0..<3 { raw[i * 4 + c] = UInt8((i * (c + 1) / 11) % 256) }
+    }
+    for id in 1...2 {
+      for mode in [0, 1, 4, 7] {
+        let cam = body(
+          id,
+          [
+            "vx_effect": Double(mode), "vx_gain": mode == 4 ? 8 : 2,
+            "vx_bloom": mode == 1 ? 0 : 0.54, "vx_wb": 1,
+          ])
+        let expected = cam.sensor(raw, w: w, h: h, frame: 19, metal: nil).pixels
+        let actual = cam.sensor(raw, w: w, h: h, frame: 19, metal: metal).pixels
+        let delta = zip(expected, actual).map { abs(Int($0) - Int($1)) }
+        XCTAssertLessThan(Double(delta.reduce(0, +)) / Double(w * h * 3), 0.001)
+        XCTAssertLessThanOrEqual(delta.max()!, 1)
+      }
+    }
+  }
+
+  func testVXSequentialFieldsDoNotDecodeTwice() {
+    let renderer = DigitalVideoRenderer()
+    let settings = body(1).s
+    var requests = [Int]()
+    let earlier: DigitalFrameVisitor = { frame, _ in
+      requests.append(frame)
+      return false
+    }
+    func run(_ n: Int, _ s: DigitalSettings) {
+      var frame = [UInt8](repeating: UInt8(n), count: 96 * 64 * 4)
+      frame.withUnsafeMutableBytes {
+        renderer.process(
+          frame: n, pixels: $0.baseAddress!, width: 96, height: 64, rowBytes: 96 * 4,
+          captureSize: (96, 64), sourceFPS: 60000 / 1001, settings: s, earlier: earlier)
+      }
+    }
+    for i in 0..<8 { run(i, settings) }
+    XCTAssertEqual(requests, [])
+    run(8, body(1, ["vx_zoom": 0.5]).s)
+    XCTAssertTrue(requests.contains(7))
+  }
+}
+
+extension VXTests {
+  func testSeparatePlaybackDestinationAndCachedFrames() {
+    let a = DigitalVideoRenderer()
+    let b = DigitalVideoRenderer()
+    let settings = body(2, ["vx_zoom": 0.2]).s
+    let sourceStride = 384
+    let outputStride = 512
+    let noRead: DigitalFrameVisitor = { _, _ in
+      XCTFail("Unexpected decode")
+      return false
+    }
+    for n in 0..<6 {
+      let pixels = (0..<(sourceStride * 64)).map { UInt8(truncatingIfNeeded: $0 + n * 31) }
+      var ref = pixels
+      ref.withUnsafeMutableBytes {
+        a.process(
+          frame: n, pixels: $0.baseAddress!, width: 88, height: 64, rowBytes: sourceStride,
+          captureSize: (80, 60), sourceFPS: 30, settings: settings, earlier: noRead)
+      }
+      var shown = [UInt8](repeating: 123, count: outputStride * 64)
+      pixels.withUnsafeBytes { src in
+        shown.withUnsafeMutableBytes { dst in
+          b.processSource(
+            frame: n, source: src.baseAddress!, width: 88, height: 64, sourceStride: sourceStride,
+            destination: n == 2 ? nil : dst.baseAddress!, rowBytes: outputStride,
+            captureSize: (80, 60),
+            sourceFPS: 30, settings: settings, history: nil, earlier: noRead)
+        }
+      }
+      if n == 2 {
+        XCTAssertTrue(shown.allSatisfy { $0 == 123 })
+        continue
+      }
+      for row in 0..<64 {
+        let i = row * sourceStride
+        let j = row * outputStride
+        XCTAssertEqual(Array(ref[i..<(i + 352)]), Array(shown[j..<(j + 352)]))
+        XCTAssertEqual(shown[j + 352], 123)
+      }
+    }
+  }
+}

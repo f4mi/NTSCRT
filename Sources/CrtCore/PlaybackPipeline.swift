@@ -299,16 +299,11 @@ public final class PlaybackPipeline {
             let slot: PoolSlot?
         }
 
-        // The Digital video stage keeps a stream's state from frame to
-        // frame, so it sees every decoded frame in order — late and cached
-        // ones too, in scratch memory rather than a pool slot (a burst of
-        // them would otherwise cycle through slots still queued or on
-        // screen). Its
-        // re-runs from a keyframe (at start, after a seek) decode earlier
-        // frames with a reader of their own.
+        // Keep codec state even on late and cached frames. Read directly
+        // from the decoder and request a destination only for visible frames.
         let digitalRenderer = DigitalVideoRenderer()
         let clipFrames = DigitalClipFrames(source: source, crop: crop)
-        var scratch: [UInt8] = []
+        var restartedEmpty = false
 
         while !stopFlag.load() {
             // Decode up to two frames for one parallel batch.
@@ -317,10 +312,15 @@ public final class PlaybackPipeline {
             while batch.count < 2 && !stopFlag.load() {
                 guard let r = reader else { return }
                 guard let frame = r.nextFrame() else {
+                    // An unsupported codec may produce no frames. Avoid
+                    // reopening the same empty reader in a tight loop.
+                    guard !restartedEmpty else { return }
+                    restartedEmpty = true
                     reader = try? source.makeSequentialReader(startingAtFrame: 0, crop: crop)
                     frameIndex = 0
                     continue
                 }
+                restartedEmpty = false
                 workingAbsolute.store(absolute)
                 // Frames already behind the consumer's schedule get dropped
                 // on arrival — decode them (h264 needs the sequence) but skip
@@ -330,20 +330,13 @@ public final class PlaybackPipeline {
                 let cached = snap.isCached?(frameIndex, snap.generation) ?? false
                 var digitalSlot: PoolSlot?
                 if let digital = snap.digital {
-                    if hopeless || cached {
-                        frame.withPixels { base, w, h, rb in
-                            if scratch.count != w * h * 4 { scratch = [UInt8](repeating: 0, count: w * h * 4) }
-                            scratch.withUnsafeMutableBytes { dst in
-                                for y in 0..<h { memcpy(dst.baseAddress! + y * w * 4, base + y * rb, w * 4) }
-                                digital.input(frame: frameIndex, width: w, height: h, earlier: clipFrames.visitor)
-                                    .apply(digitalRenderer, pixels: dst.baseAddress!, width: w, height: h, rowBytes: w * 4)
-                            }
-                        }
-                    } else if let slot = preparedSlot(for: frame) {
-                        digital.input(frame: frameIndex, width: slot.width, height: slot.height,
-                                      earlier: clipFrames.visitor)
-                            .apply(digitalRenderer, pixels: slot.bytes, width: slot.width,
-                                   height: slot.height, rowBytes: slot.rowBytes)
+                    frame.withPixels { base, w, h, rb in
+                        let slot = hopeless || cached ? nil : nextSlot(width:w, height:h)
+                        let input = digital.input(frame:frameIndex, width:w, height:h, earlier:clipFrames.visitor)
+                        digitalRenderer.processSource(frame:frameIndex, source:base, width:w, height:h,
+                            sourceStride:rb, destination:slot?.bytes, rowBytes:slot?.rowBytes ?? 0,
+                            captureSize:input.captureSize, sourceFPS:input.sourceFPS, settings:input.settings,
+                            history:input.history, earlier:input.earlier)
                         digitalSlot = slot
                     }
                 }

@@ -8,6 +8,31 @@ Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000
 * **Gain** is automatic by default. For comparisons lock it to a known value. Sensor noise at 50% is the nominal model and Low-light noise at 100% applies the full profile-specific gain response to noise. Turn off Noise reduction when comparing grain before filtering.
 * **Transition** controls the Fade slider. Overlap, Wipe, Dot, Still and Lumi. key use the clip's first frame as memory. Trail uses up to eight previous images. The shared controls allow combinations the physical machines would lock out.
 
+## Playback performance
+
+The VX buttons in **Digital video** disable the analog effects. A toolbar camera preset can leave those stages running. Use a capture width of 720 for NTSC MiniDV. Larger capture sizes increase processing cost and change the sensor sampling.
+
+On supported Apple silicon, Metal runs the two bloom scales, depth weighting, readout, grain and camera effects in one command buffer. Memory is reused across frames. The CPU still handles the field history, optics, picture adjustments and DV codec. The blur filters use parallel SIMD. Playback reads directly from the decoder and keeps recent fields for the next capture. Core ML runs once per depth-guided camera capture. The renderer falls back to CPU readout if Metal is unavailable. For diagnostics, launch with `VX_CPU=1` to force that fallback while retaining the selected Core ML setting.
+
+On an M5 Max, the following four-second runs used the app's displayed-frame counter with the frame cache off, NTSC off and the same source before and after the change. The baseline was `2a5aabf`. The benchmark launched the app executable directly, which can affect macOS timer scheduling. Rates include startup and vary with media and system load.
+
+| Input and camera | Bloom | Previous displayed fps | Accelerated displayed fps |
+|---|---|---:|---:|
+| 1440×1080 H.264, 30 fps, VX1000 | Optical | 25.5 | 29.2 |
+| Same | Depth Pro 2 | 15.2 | 28.5 |
+| 3840×2160 HEVC hvc1, 59.94 fps, VX2000, REC and 15% zoom position | Optical | 26.8 | 55.0 |
+| Same | Depth Pro 2 | 20.2 | 43.8 |
+
+A display refresh can repeat a 29.97 fps camera capture on a 59.94 fps timeline. These numbers count displayed source frames. A 144-frame 720-wide ProRes render of the VX1000 test took 1.5 s with optical bloom and 2.5 s with depth, down from 6.8 s and 10.6 s. FFmpeg measured 92.1 and 91.3 dB average PSNR against the respective old renders. GPU and CPU floating-point rounding can differ.
+
+To measure your own clip from a release build, run this in the repository with the display awake. Change `vx_depth` to 1 for research use with the model installed.
+
+```sh
+CRT_SOURCE="/absolute/path/to/clip.mov" CRT_DIGITAL="vx2000,vx_osd=1,vx_zoom=0.15,vx_depth=0" \
+CRT_NTSC_OFF=1 CRT_FRAME_CACHE_OFF=1 CRT_PLAY_BENCH=4 CRT_PERF_LOG=1 \
+build/NTSCRT.app/Contents/MacOS/NTSCRT
+```
+
 ## Research and calibration
 
 The emulation uses camera specifications, operator instructions and [spatial noise measurements from six camera stills](VX-noise.md). No firmware was extracted. The image model assumes an already exposed sRGB source and estimates light by inverting its transfer curve. Dark scenes are ambiguous. A black wall in sunlight can look like a night scene to the gain meter.

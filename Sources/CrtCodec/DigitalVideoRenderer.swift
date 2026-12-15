@@ -105,6 +105,8 @@ public final class DigitalVideoRenderer {
         let source: [Int]
         let width: Int, height: Int
         let aliasing: Double, sensor: Double
+        let camera: DigitalSettings?
+        let timeline: StreamKey?
     }
     private var sensed: [(frame: Int, pixels: [UInt8])] = []
     private var sensedFor: SensingKey?
@@ -159,6 +161,18 @@ public final class DigitalVideoRenderer {
                         history: DigitalHistory? = nil,
                         earlier: DigitalFrameVisitor? = nil,
                         deferRerunAbove: Int? = nil) {
+        processSource(frame:n, source:pixels, width:width, height:height, sourceStride:rowBytes,
+                      destination:pixels, rowBytes:rowBytes, captureSize:captureSize, sourceFPS:sourceFPS,
+                      settings:settings, history:history, earlier:earlier, deferRerunAbove:deferRerunAbove)
+    }
+
+    /// Playback reads a locked CVPixelBuffer directly. A nil output advances
+    /// the stream without upscaling frames that are already cached or late.
+    package func processSource(frame n: Int, source: UnsafeRawPointer, width: Int, height: Int,
+                               sourceStride: Int, destination: UnsafeMutableRawPointer?, rowBytes: Int,
+                               captureSize: (width:Int,height:Int), sourceFPS: Double,
+                               settings: DigitalSettings, history: DigitalHistory?,
+                               earlier: DigitalFrameVisitor?, deferRerunAbove: Int? = nil) {
         deferredPixels = nil
         let captureSize = settings.vx && captureSize.width == 720 ? (width:720,height:480) : captureSize
         let structure = settings
@@ -187,7 +201,8 @@ public final class DigitalVideoRenderer {
         // capture made of it. An interlaced camera's frame is two fields a
         // moment apart: this frame's even lines, the frame before's odd ones.
         let sensingKey = SensingKey(source: [width, height], width: captureSize.width, height: captureSize.height,
-                                    aliasing: structure["aliasing"], sensor: structure["sensor"])
+                                    aliasing: structure["aliasing"], sensor: structure["sensor"],
+                                    camera: structure.vx ? structure : nil, timeline: structure.vx ? key : nil)
         if sensingKey != sensedFor || earlier == nil { sensed.removeAll() }
         sensedFor = sensingKey
         func sample(_ ptr: UnsafeMutableRawPointer, _ w: Int, _ h: Int, _ rb: Int, _ f: Int) -> [UInt8] {
@@ -212,8 +227,26 @@ public final class DigitalVideoRenderer {
             }
             return Self.sense(ptr,width:w,height:h,rowBytes:rb,to:captureSize,optics:optics)
         }
-        if structure.vx || lastSettings?.vx == true { sensed.removeAll() }
-        let sensedNow = sample(pixels,width,height,rowBytes,n)
+        // A sequential camera read can reuse the previous field, including
+        // its zoom at that instant. Invalidate on seeks, edits and loop wraps.
+        if structure.vx && sensed.last?.frame != n - 1 { sensed.removeAll() }
+        // vImage takes a mutable pointer even for its read-only source.
+        let pixels = UnsafeMutableRawPointer(mutating:source)
+        let sensedNow = sample(pixels,width,height,sourceStride,n)
+        var capacity = 3
+        if structure.vx {
+            let camera = VXCamera(now,time:Double(n)/timing.sourceFPS)
+            if camera.shutter < 60 {
+                capacity = min(64, 2 * Int(ceil(timing.sourceFPS / Double(camera.shutter))) + 2)
+            }
+            if now.vxIndex("memory",4) == 4 { capacity = max(capacity,10) }
+            capacity = max(3,min(capacity,(64<<20)/(captureSize.width*captureSize.height*4)))
+        }
+        func remember(_ frame: Int, _ image: [UInt8]) {
+            sensed.removeAll { $0.frame == frame }
+            sensed.append((frame,image))
+            if sensed.count > capacity { sensed.removeFirst(sensed.count - capacity) }
+        }
         // The same frame number reading differently is another clip (or
         // another crop of it): nothing remembered belongs to it.
         if let same = sensed.first(where: { $0.frame == n }), same.pixels != sensedNow { sensed.removeAll() }
@@ -221,15 +254,14 @@ public final class DigitalVideoRenderer {
         /// What the sensor read of source frame `f`: nil when it can't be had.
         func sensedFrame(_ f: Int) -> [UInt8]? {
             if f == n { return sensedNow }
-            if earlier == nil { return structure.vx ? sample(pixels,width,height,rowBytes,f) : sensedNow }
+            if earlier == nil { return structure.vx ? sample(pixels,width,height,sourceStride,f) : sensedNow }
             if let hit = sensed.first(where: { $0.frame == f }) { return hit.pixels }
             var out: [UInt8]?
             let ok = earlier!(f) { base, w, h, rb in
                 out = sample(UnsafeMutableRawPointer(mutating:base),w,h,rb,f)
             }
             guard ok, let out else { return nil }
-            sensed.append((f, out))
-            if sensed.count > 3 { sensed.removeFirst() }
+            remember(f,out)
             return out
         }
         /// The picture the camera hands the codec for source frame `f`.
@@ -290,12 +322,10 @@ public final class DigitalVideoRenderer {
             }
             return p
         }
-        let current = captured(structure.vx ? timing.frame(ofCapture:c) : n) ?? Self.fields(sensedNow, before: nil, size: captureSize, mode: fieldMode)
+        lazy var current = captured(structure.vx ? timing.frame(ofCapture:c) : n) ?? Self.fields(sensedNow, before: nil, size: captureSize, mode: fieldMode)
         defer {
             // Keep this frame (and the one before) for the next call.
-            sensed.removeAll { $0.frame == n }
-            sensed.append((n, sensedNow))
-            if sensed.count > 3 { sensed.removeFirst() }
+            remember(n,sensedNow)
         }
 
         var deferred = false
@@ -320,10 +350,11 @@ public final class DigitalVideoRenderer {
         }
         lastSettings = now
         if deferred {
-            deferredPixels = Array(UnsafeRawBufferPointer(start: pixels, count: rowBytes * height))
+            deferredPixels = Array(UnsafeRawBufferPointer(start: pixels, count: sourceStride * height))
         }
 
-        Self.upscale(shown, size: captureSize, into: pixels, width: width, height: height, rowBytes: rowBytes)
+        guard let destination else { return }
+        Self.upscale(shown, size: captureSize, into: destination, width: width, height: height, rowBytes: rowBytes)
     }
 
     // MARK: - running the stream
@@ -1185,20 +1216,54 @@ public final class DigitalVideoRenderer {
     }
 
     static func boxBlur(_ p: [Float], width w: Int, height h: Int, radius r: Int, mix: Float) -> [Float] {
-        var tmp = p, out = p
+        // Keep the scalar summation order for codec determinism. Process
+        // independent pixels in SIMD lanes, clamping the border taps.
+        var tmp = [Float](repeating: 0, count: p.count), out = tmp
         let n = Float(2 * r + 1)
-        for y in 0..<h {
-            for x in 0..<w {
-                var s: Float = 0
-                for d in -r...r { s += p[y * w + min(w - 1, max(0, x + d))] }
-                tmp[y * w + x] = s / n
-            }
-        }
-        for y in 0..<h {
-            for x in 0..<w {
-                var s: Float = 0
-                for d in -r...r { s += tmp[min(h - 1, max(0, y + d)) * w + x] }
-                out[y * w + x] = p[y * w + x] + (s / n - p[y * w + x]) * mix
+        p.withUnsafeBufferPointer { input in
+            tmp.withUnsafeMutableBufferPointer { scratch in
+                out.withUnsafeMutableBufferPointer { output in
+                    let src = input.baseAddress!, mid = scratch.baseAddress!, dst = output.baseAddress!
+                    typealias Lane = SIMD8<Float>
+                    @inline(__always) func read(_ ptr: UnsafePointer<Float>, _ i: Int) -> Lane {
+                        UnsafeRawPointer(ptr + i).loadUnaligned(as: Lane.self)
+                    }
+                    DispatchQueue.concurrentPerform(iterations: h) { y in
+                        let start = y*w
+                        var x = 0
+                        while x < w {
+                            if x >= r && x+8+r <= w {
+                                var sum = Lane.zero
+                                for d in -r...r { sum += read(src,start+x+d) }
+                                UnsafeMutableRawPointer(mid+start+x).storeBytes(of:sum/n,as:Lane.self)
+                                x += 8
+                            } else {
+                                var sum: Float = 0
+                                for d in -r...r { sum += src[start + min(w-1,max(0,x+d))] }
+                                mid[start+x] = sum/n
+                                x += 1
+                            }
+                        }
+                    }
+                    DispatchQueue.concurrentPerform(iterations: h) { y in
+                        var x = 0
+                        while x+8 <= w {
+                            let i = y*w+x
+                            var sum = Lane.zero
+                            for d in -r...r { sum += read(mid,min(h-1,max(0,y+d))*w+x) }
+                            let a = read(src,i)
+                            UnsafeMutableRawPointer(dst+i).storeBytes(of:a+(sum/n-a)*mix,as:Lane.self)
+                            x += 8
+                        }
+                        while x < w {
+                            let i = y*w+x
+                            var sum: Float = 0
+                            for d in -r...r { sum += mid[min(h-1,max(0,y+d))*w+x] }
+                            dst[i] = src[i]+(sum/n-src[i])*mix
+                            x += 1
+                        }
+                    }
+                }
             }
         }
         return out

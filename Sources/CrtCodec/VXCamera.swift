@@ -187,7 +187,7 @@ extension VXCamera {
   /// Effective full well and read floor are tuning estimates, not factory measurements.
   /// Model shot variance in electrons, before gamma. Pixel response, column offsets
   /// and sparse defects stay put while read noise and line pedestal vary over time.
-  func sensor(_ raw: [UInt8], w: Int, h: Int, frame: Int) -> (
+  func sensor(_ raw: [UInt8], w: Int, h: Int, frame: Int, metal: VXMetal? = VXMetal.shared) -> (
     pixels: [UInt8], db: Float, boost: Float
   ) {
     let median = DigitalVideoRenderer.medianLuma(raw, width: w, height: h)
@@ -197,7 +197,6 @@ extension VXCamera {
     // floor, tapering out for already-exposed daylight material.
     let sensitivity: Float = old ? 1 : 1 + max(0, 1 - median / 0.078)
     let boost = Float(transmission) * gain * sensitivity
-    let halo = bloom(raw, w, h, gain: boost)
     let full: Float = old ? 17500 : 29000
     let read: Float = old ? 8.5 : 6.4
     let amount = Float(s["sensor_noise"]) * 2
@@ -216,6 +215,19 @@ extension VXCamera {
     let mono: Float = s.vxIndex("transition", 4) == 1 ? Float(s["vx_fade"]) : 0
     let effect = s.vxIndex("effect", 7)
     let exposure = Float(transmission) * sensitivity
+    if let metal {
+      let strength = Float(s["vx_bloom"])
+      let depth = strength > 0 && s["vx_depth"] >= 0.5 ? VXDepth.predict(raw, w, h) : nil
+      let controls = VXMetal.Controls(
+        boost: boost, exposure: exposure, gain: gain, read: read,
+        amount: amount, amp: amp, chroma: chromaFloor, limit: shadowLimit, wb: wb, fade: fade,
+        mono: mono, db: db, bloom: strength, full: full, effect: UInt32(effect),
+        guided: depth == nil ? 0 : 1)
+      if let output = metal.process(raw, w, h, frame, depth, controls) {
+        return (output, db, boost)
+      }
+    }
+    let halo = bloom(raw, w, h, gain: boost)
     let decode = DigitalVideoRenderer.srgbToLinear
     var out = raw
     raw.withUnsafeBufferPointer { source in
