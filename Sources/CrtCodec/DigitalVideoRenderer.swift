@@ -192,12 +192,25 @@ public final class DigitalVideoRenderer {
         sensedFor = sensingKey
         func sample(_ ptr: UnsafeMutableRawPointer, _ w: Int, _ h: Int, _ rb: Int, _ f: Int) -> [UInt8] {
             let optics = settingsFor(capture: timing.capture(ofFrame:f))
-            let z = optics.vx ? VXCamera(optics,time:Double(f)/timing.sourceFPS).zoom : 1
+            let lens = optics.vx ? VXCamera(optics, time: Double(f)/timing.sourceFPS) : nil
+            let z = lens?.opticalZoom ?? 1
             let effect = optics.vx ? optics.vxIndex("effect",7):0
-            let cw = max(1,Int((Double(w)/z*(effect == 6 ? 0.75:1)).rounded()))
-            let ch = max(1,Int((Double(h)/z*(effect == 5 ? 0.75:1)).rounded()))
-            let center = ptr + ((h-ch)/2)*rb + ((w-cw)/2)*4
-            return Self.sense(center,width:cw,height:ch,rowBytes:rb,to:captureSize,optics:optics)
+            let recorded = optics.fields == .recordedBob || optics.fields == .recordedAdaptive
+            if z > 1 || (lens != nil && optics["vx_servo"] > 0) || effect == 5 || effect == 6 || (recorded && h != captureSize.height) {
+                // Keep a constant sampling grid throughout a move. When the
+                // source is larger than the sensor, retain oversampling for
+                // the existing anti-alias and prism-offset pass.
+                let grid = (width: min(max(w,captureSize.width),2*captureSize.width),
+                            height: recorded ? captureSize.height : min(max(h,captureSize.height),2*captureSize.height))
+                var projected = VXZoom.sample(ptr, width:w, height:h, rowBytes:rb, to:grid,
+                    xZoom: effect == 6 ? z/0.75:z, yZoom: effect == 5 ? z/0.75:z,
+                    separateFields:recorded)
+                return projected.withUnsafeMutableBytes {
+                    Self.sense($0.baseAddress!,width:grid.width,height:grid.height,rowBytes:grid.width*4,
+                               to:captureSize,optics:optics)
+                }
+            }
+            return Self.sense(ptr,width:w,height:h,rowBytes:rb,to:captureSize,optics:optics)
         }
         if structure.vx || lastSettings?.vx == true { sensed.removeAll() }
         let sensedNow = sample(pixels,width,height,rowBytes,n)
@@ -394,8 +407,13 @@ public final class DigitalVideoRenderer {
         let sensor = vx?.sensor(source,w:geometry.width,h:geometry.height,frame:readout)
         var electronics = settings
         if vx != nil { electronics.values["sensor_noise"] = 0 }
-        let picture = Self.capture(sensor?.pixels ?? source, geometry: geometry, settings: electronics, index: k, vxGain: sensor?.db ?? 0,
-                                   scene: sensor == nil ? nil : source, boost: sensor?.boost ?? 1)
+        func electronicZoom(_ pixels: [UInt8]) -> [UInt8] {
+            VXZoom.digital(pixels, width:geometry.width, height:geometry.height,
+                           factor:vx?.digitalZoom ?? 1, separateFields:settings.fields == .woven)
+        }
+        let picture = Self.capture(electronicZoom(sensor?.pixels ?? source), geometry: geometry,
+                                   settings: electronics, index: k, vxGain: sensor?.db ?? 0,
+                                   scene: sensor == nil ? nil : electronicZoom(source), boost: sensor?.boost ?? 1)
         var kind = timing.kind(ofCapture: k, datamosh: settings.effective("datamosh"))
         if kind != .intraOnly && state?.encoder == nil { kind = .key }
         let frame = DigitalCodec.FrameSettings(

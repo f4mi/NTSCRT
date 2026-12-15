@@ -67,7 +67,9 @@ private struct DigitalGroup: View {
         guard s["vx_body"] >= 0.5 else { return false }
         switch p.id {
         case "vx_limit": return s["vx_body"] > 1.5 && s["vx_gain"] < 0.5
-        case "vx_pressure", "vx_start": return s["vx_servo"] >= 0.5
+        case "vx_start": return s["vx_servo"] >= 0.5
+        case "vx_pressure": return s["vx_servo"] >= 0.5 && s["vx_servo"] < 3.5
+        case "vx_zoom", "vx_digital": return s["vx_servo"] < 3.5
         case "vx_mix": return s["vx_memory"] >= 0.5
         case "vx_audio", "vx_tape", "vx_battery": return s["vx_osd"] >= 0.5
         default: return true

@@ -32,8 +32,9 @@ extension DigitalParam {
         "bloom", "Highlight bloom", 0, 1, 0.34, "",
         "Light scattered from bright sources before the signal clips."),
       choice(
-        "servo", "Power zoom", ["Fixed", "Push in", "Pull out", "In and back"],
-        "A pressure-sensitive rocker with a motor ramp at both ends."),
+        "servo", "Power zoom", ["Fixed", "Push in", "Pull out", "In and back", "VX1000E take"],
+        "Rocker moves use pressure and position. VX1000E take follows 9.52 seconds of measured zoom, relative to its widest frame."
+      ),
       slider(
         "zoom", "Zoom position", 0, 1, 0, "",
         "Fixed position or furthest telephoto point of the move. Set above zero to zoom."),
@@ -112,14 +113,16 @@ extension DigitalFormat {
 struct VXCamera {
   let s: DigitalSettings
   let old: Bool
-  let position, zoom, aperture, transmission: Double
+  let position, zoom, opticalZoom, digitalZoom, opticalBoundary, aperture, transmission: Double
   let shutter: Int
   init(_ settings: DigitalSettings, time: Double) {
     s = settings
     old = settings["vx_body"] < 1.5
     let optical = old ? 10.0 : 12.0
-    let digital = min(old ? 2.0 : 4.0, pow(2, settings["vx_digital"].rounded()))
-    let target = settings["vx_zoom"]
+    let replay = settings.vxIndex("servo", 4) == 4
+    let digital = replay ? 1 : min(old ? 2.0 : 4.0, pow(2, settings["vx_digital"].rounded()))
+    opticalBoundary = log(optical) / log(optical * digital)
+    let target = min(1, max(0, settings["vx_zoom"]))
     let speed = 0.035 + 0.54 * pow(settings["vx_pressure"], 1.65)
     let duration = target / speed + 0.24
     let u = max(0, time - settings["vx_start"]) / duration
@@ -134,10 +137,13 @@ struct VXCamera {
     case 1: position = target * travel(u)
     case 2: position = target * (1 - travel(u))
     case 3: position = target * travel(min(u, 2 - u))
+    case 4: position = log(VXZoom.measured(time - settings["vx_start"])) / log(optical)
     default: position = target
     }
     zoom = pow(optical * digital, position)
-    let tele = min(1, (zoom - 1) / (optical - 1))
+    opticalZoom = min(optical, zoom)
+    digitalZoom = max(1, zoom / optical)
+    let tele = (opticalZoom - 1) / (optical - 1)
     aperture = max(
       1.6 + (old ? 0.5 : 0.8) * tele * tele,
       [0, 2, 2.8, 4, 5.6, 8, 11][settings.vxIndex("iris", 6)])

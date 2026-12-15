@@ -96,6 +96,7 @@ extension VXCamera {
           label("T", 50, 104)
           label("W", 50, 279)
           bar(52, 115, 10, 130)
+          if opticalBoundary < 1 { bar(47, 240 - Int(opticalBoundary * 120), 20, 4) }
           bar(44, 235 - Int(position * 120), 26, 10)
         }
       } else {
@@ -107,6 +108,7 @@ extension VXCamera {
           label("W", 50, 100)
           label("T", 238, 100)
           bar(76, 86, 154, 9)
+          if opticalBoundary < 1 { bar(79 + Int(opticalBoundary * 145), 81, 5, 19) }
           bar(76 + Int(position * 145), 78, 10, 25)
         }
       }

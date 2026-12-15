@@ -3,7 +3,7 @@
 Open a clip with ⌘O. Expand **Digital video** and click **VX1000** or **VX2000**. These buttons turn off the analog stages and set a 720-pixel capture width. The toolbar presets retain the rest of your chain. Choose a 4:3 crop to fill a standard NTSC screen. Start with a progressive 59.94 fps source for motion. A lower-rate source cannot recover missing moments.
 
 * **Viewfinder** defaults to Clean, like a tape transfer. REC, STBY and Playback burn text into the render. Zebra also prints if selected. The counter uses clip time. Battery and tape are simulated. The audio readout does not change the sound.
-* **Power zoom** starts at Fixed. Choose Push in, set Zoom position to 35%, then vary pressure and start time. The motor accelerates and brakes on a logarithmic zoom path. Cropping a source cannot recover lens detail beyond the source resolution.
+* **Power zoom** starts at Fixed. Choose Push in, set Zoom position to 35%, then vary pressure and start time. The motor accelerates and brakes on a logarithmic zoom path. Choose **VX1000E take** to replay a measured move with only the start time adjustable. Cropping a source cannot recover lens detail beyond the source resolution.
 * **Capture → Fields** offers progressive, line doubling, weave, blend, bob or motion-adaptive reconstruction. Use DV bob or DV adaptive on already interlaced frames. These work at frame rate, retain the even rows and interpolate alternate rows. DV adaptive tests for combed edges. Simulated adaptive compares consecutive frames. Avoid resizing interlaced input before processing.
 * **Gain** is automatic by default. For comparisons lock it to a known value. Sensor noise at 50% is the nominal model and Low-light noise at 100% applies the full profile-specific gain response to noise. Turn off Noise reduction when comparing grain before filtering.
 * **Transition** controls the Fade slider. Overlap, Wipe, Dot, Still and Lumi. key use the clip's first frame as memory. Trail uses up to eight previous images. The shared controls allow combinations the physical machines would lock out.
@@ -15,6 +15,21 @@ The emulation uses camera specifications, operator instructions and [spatial noi
 In linear light, a separate effective well per color receives exposure-scaled photons. Counts below 12 electrons use Poisson sampling. Above that the model approximates shot and read noise with matching variance. It adds fixed pixel response, dark offsets, sparse hot sites, a column term and changing line bias. Gain precedes gamma, picture processing, quarter-width chroma and intraframe coding. The VX1000 and VX2000 use estimated effective wells of 17,500 and 29,000 electrons and read floors of 8.5 and 6.4 electrons respectively. These are tuning assumptions. The comparative low-light behavior follows the 4 lx and 2 lx ratings and [David Ruether's camera comparison](https://www.dvinfo.net/sony/reports/vx2k-dr1.php). Those ratings cannot determine a sensor's noise distribution.
 
 For a measured match, capture static, uniformly lit neutral patches and a covered lens at 0, +6, +12 and +18 dB, fixed shutter, iris, white balance and ND. Transfer DV directly. Compare a matching render at the same decoded luma and resolution. Run `scripts/vx-noise.py original.dv --render simulated.dv --crop 288 192 128 96`. The tool reports temporal RMS from adjacent differences, drift, column RMS and residual static variation per Y, Cb and Cr plane. Positive dB means the render is noisier. Avoid moving scenes, gradients, auto exposure changes, frame duplication and web recompression. Static variation includes texture. The [VX1000E temporal comparison](VX-noise.md#frame-to-frame-measurements) covers PAL luma. NTSC recordings with documented gain are still needed for both bodies.
+
+## Zoom calibration
+
+The optical stage samples a centered fractional crop before sensor readout. The digital stage enlarges the sensor image, including grain and hot pixels, up to 20× total on VX1000 and 24× or 48× on VX2000. Enabling digital zoom adds a divider to the viewfinder scale. During electronic enlargement of woven pictures each field is sampled separately.
+
+**VX1000E take** follows the [Boat recording](VX-noise.md#frame-to-frame-measurements). It eases out to the widest view at 2.48 s, pushes in to 2.99× at 5.24 s, then pulls back to 1.83× at 9.52 s and holds. Scale is relative to the widest frame in this shot. Camera motion can affect it. The shot does not establish absolute focal length or maximum rocker speed. The other rocker modes use adjustable, estimated curves.
+
+To check the path, use a detailed 4:3 still with features across the center third. Run the following with NumPy and OpenCV installed.
+
+```sh
+build/NTSCRT.app/Contents/MacOS/NTSCRT render still.jpg -o take.mov --format prores --fps 25 --duration 9.56 --long-edge 720 --digital vx1000 --digital-set vx_servo=4,fields=0 --ntsc off --glitch off --vcr off --crt off
+python3 scripts/vx-zoom.py boat.mov take.mov
+```
+
+The checker tracks up to 350 corners on every other scanline with Lucas–Kanade optical flow. It fits a similarity transform between consecutive frames using RANSAC, accumulates scale, and normalizes each clip to its minimum. The measured curve uses selected samples of this same recording. This test measures replay fidelity on a different scene. On a 239-frame still render both clips reached their extrema on frames 62 and 131 (zero based). Peak scale measured 2.9921× versus 2.9914× on Boat. Absolute relative scale error was 0.17% at the median, 0.92% at the 95th percentile and 1.24% at worst.
 
 ## Depth Pro 2
 

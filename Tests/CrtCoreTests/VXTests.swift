@@ -257,7 +257,9 @@ extension VXTests {
         signal.pixels, geometry: g, settings: s, index: n,
         vxGain: signal.db, scene: raw, boost: signal.boost
       )
-      return withExtendedLifetime(result) { Array(UnsafeBufferPointer(start: result.y.data, count: w*h)) }
+      return withExtendedLifetime(result) {
+        Array(UnsafeBufferPointer(start: result.y.data, count: w * h))
+      }
     }
     let a = readout(0)
     let b = readout(1)
@@ -267,5 +269,66 @@ extension VXTests {
     XCTAssertGreaterThan(mean, 210)
     XCTAssertGreaterThan(rms, 0.1)
     XCTAssertLessThan(rms, 2.5)
+  }
+}
+
+extension VXTests {
+  func testMeasuredZoomReversals() {
+    let settings = ["vx_servo": 4.0, "vx_start": 2, "vx_digital": 2]
+    XCTAssertEqual(body(1, settings, 0).zoom, 1.1565, accuracy: 1e-6)
+    XCTAssertEqual(body(1, settings, 2 + 62.0 / 25).zoom, 1, accuracy: 1e-6)
+    XCTAssertEqual(body(1, settings, 2 + 131.0 / 25).zoom, 2.9914, accuracy: 1e-6)
+    XCTAssertEqual(body(2, settings, 30).zoom, 1.8318, accuracy: 1e-6)
+    for (a, b) in zip(VXZoom.trace, VXZoom.trace.dropFirst()) {
+      var previous = a.1
+      for step in 1...20 {
+        let z = VXZoom.measured((a.0 + (b.0 - a.0) * Double(step) / 20) / 25)
+        XCTAssertGreaterThanOrEqual((z - previous) * (b.1 - a.1), -1e-9)
+        previous = z
+      }
+      XCTAssertEqual(previous, b.1, accuracy: 1e-6)
+    }
+  }
+
+  func testZoomBeforeAndAfterSensor() {
+    for model in 1...2 {
+      let full = body(model, ["vx_zoom": 1, "vx_digital": 2])
+      XCTAssertEqual(full.opticalZoom, model == 1 ? 10 : 12)
+      XCTAssertEqual(full.digitalZoom, model == 1 ? 2 : 4, accuracy: 1e-6)
+      let boundary = body(model, ["vx_zoom": full.opticalBoundary, "vx_digital": 2])
+      XCTAssertEqual(boundary.digitalZoom, 1, accuracy: 1e-6)
+      XCTAssertEqual(boundary.opticalZoom, full.opticalZoom, accuracy: 1e-6)
+    }
+    var site = [UInt8](repeating: 0, count: 5 * 5 * 4)
+    site[48] = 240
+    let image = VXZoom.digital(site, width: 5, height: 5, factor: 2, separateFields: false)
+    XCTAssertEqual(image[48], 240)
+    XCTAssertEqual(image[44], 120)
+    XCTAssertEqual(image[52], 120)
+  }
+
+  func testZoomStridedFields() {
+    var raw = [UInt8](repeating: 255, count: 6 * 24)
+    for y in 0..<6 {
+      for x in 0..<5 {
+        raw[y * 24 + x * 4] = UInt8(x * 50)
+        raw[y * 24 + x * 4 + 1] = y % 2 == 0 ? 0 : 200
+      }
+    }
+    let image = raw.withUnsafeBytes {
+      VXZoom.sample(
+        $0.baseAddress!, width: 5, height: 6, rowBytes: 24, to: (7, 9),
+        xZoom: 1.073, yZoom: 1.85, separateFields: true)
+    }
+    for y in 0..<9 {
+      for x in 0..<7 {
+        let i = (y * 7 + x) * 4
+        XCTAssertEqual(image[i + 1], y % 2 == 0 ? 0 : 200)
+        XCTAssertEqual(Int(image[i]) + Int(image[(y * 7 + 6 - x) * 4]), 200)
+      }
+    }
+    XCTAssertEqual(
+      VXZoom.digital([1, 2, 3, 4], width: 1, height: 1, factor: 4, separateFields: true),
+      [1, 2, 3, 4])
   }
 }
